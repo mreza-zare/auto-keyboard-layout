@@ -1,0 +1,20 @@
+{
+  "license": "CC-BY-SA-4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "upstream_repo": "https://github.com/hermitdave/FrequencyWords",
+  "underlying_corpus": "OpenSubtitles (http://www.opensubtitles.org/)",
+  "files": [
+    {
+      "local_path": "data/raw/en_50k.txt",
+      "url": "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_50k.txt",
+      "lines": 50000,
+      "sha256": "5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458"
+    },
+    {
+      "local_path": "data/raw/fa_50k.txt",
+      "url": "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/fa/fa_50k.txt",
+      "lines": 50000,
+      "sha256": "96ea178f77022cdb2d358feb75a4fc474754daa224a4beba296ad777a514bdf7"
+    }
+  ]
+}

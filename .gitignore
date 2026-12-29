@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target
+
+# Raw downloaded corpora (kept reproducible via data/raw_manifest.json)
+data/raw/*
+!data/raw_manifest.json
+
+# Python cache
+*.pyc
+__pycache__/
+
+# Local SDD execution workspace
+.superpowers/
+
+# Local OS / editor junk
+.DS_Store
+Thumbs.db
