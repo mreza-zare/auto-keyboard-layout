@@ -34,8 +34,10 @@
 
 ### ب) تله‌ی مرز کلمه و دو لی‌آوت فارسی
 - روی کیبورد فارسی، `,`، `;`، `'`، `[` و `]` **حرف** هستند (`و`، `ک`، `گ`، `ج`، `چ` — مثلاً `]x,vd` = `چطوری`). مرز کلمه فقط بر اساس کلیدهای کنترلی/معنایی (`Space`, `Enter`, `Tab`, `Esc`, جهت‌نما، کلیک، فوکوس) تعیین می‌شود ([ADR-008](decisions.md#adr-008-layout-safe-boundaries-dual-persian-layouts--3-class-finglish-model)).
-- **`Persian Legacy` (`00000429`)** کلید `پ` را روی `\` و `ئ` را روی `m` می‌گذارد؛ **`ISIRI 9147` (`00050429`)** کلید `پ` را روی `m` و `ZWNJ` را روی `Shift+B` می‌گذارد. بافر کلید رویداد خام فیزیکی `(vk, scan_code, shift, ctrl_alt, timestamp, hkl)` را نگه می‌دارد تا `Shift` روی حروف فارسی (برای `iPhone`/`API`) و `ZWNJ` (`Shift+Space` بدون شکستن کلمه) دقیق حفظ شوند.
-- تمام دیکشنری‌ها و ورودی‌های فارسی از یک **Persian Normalizer** واحد عبور می‌کنند (`ي/ى→ی`، `ك→ک`، `ة→ه`، `أ/إ/ٱ→ا`، حذف tatweel و اعراب، تنظیم فاصله‌های اطراف `ZWNJ`).
+- **`Persian Legacy` (`00000429`, `kbdfa.dll`)** کلید `پ` را روی `\`، `ئ` را روی `m` و **`ZWNJ` را روی `Ctrl+Shift+2`** می‌گذارد (`Shift+Space` روی `Legacy` و `EN` یک فاصله‌ی عادی است!). **`ISIRI 9147` (`00050429`, `kbdfar.dll`)** کلید `پ` را روی `m` و **`ZWNJ` را روی `Shift+B` و `Shift+Space`** می‌گذارد. کیبوردهای ISO (۱۰۲/۱۰۵ کلید) دارای کلید مجزای `VK_OEM_102` هستند. بافر کلید رویداد خام `(KeyCode, scan_code, shift, caps_lock, alt_gr, is_zwnj, timestamp, hkl)` را در حافظه‌ی قفل‌شده (`VirtualLock` در فاز ۱) نگه می‌دارد تا `Shift` روی حروف فارسی (`iPhone`/`API` و `آ`/`ژ`/`ئ`/`ZWNJ`) بدون افت حفظ شود.
+- تشخیص لی‌آوت فارسی در ویندوز: بر پایه‌ی `LANGID == 0x0429` (و کاوش `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts` برای لی‌آوت‌های سفارشی MSKLC مثل `a0000429`) + بررسی `GetKeyboardLayoutName` روی ترد خودمان (`HomiKey` `InputLanguages.DetectPersianLayout`) + `os_keymap` overlay.
+- **حداقل سیستم‌عامل:** **Windows 10 (1607+) / Windows 11** (به دلیل نیاز به `ToUnicodeEx(..., dwFlags = 0x4, hkl)` با `lpKeyState` سنتزی ۲۵۶بایتی و مدیریت خروجی‌های چندکاراکتری `n > 1` و `-1` dead key).
+- تمام دیکشنری‌ها و ورودی‌های فارسی از یک **Persian Normalizer** واحد عبور می‌کنند: `NFC` و ترکیب `ه+\u{0654}→ۀ`، `ی+\u{0654}→ئ`، `ا+\u{0653}→آ` **پیش از** حذف اعراب مصوت (`\u{064B}..=\u{0652}, \u{0656}..=\u{065F}, \u{0670}`)، نگاشت `ي/ى→ی`، `ك→ک`، `ة→ه`، `أ/إ/ٱ→ا`، حذف `tatweel (\u{0640})` و کنترل‌های نامرئی BiDi/ZW (`\u{200B}`, `\u{200E}`, `\u{200F}`, `\u{202A}..=\u{202E}`, `\u{2066}..=\u{2069}`, `\u{FEFF}`) با **حفظ `\u{200C}` درونی** و بریدن `\u{200C}` ابتدا/انتها + fallback جستجوی بدون-ZWNJ در `fa.fst` (برای دیتای زیرنویس `fa_50k.txt`).
 
 ---
 
@@ -56,20 +58,20 @@ flowchart TD
     S5 -->|Tier 3| T3["Subtle Caret Popup (Tab/Esc)\n+ Enter Guard Hold"]
 ```
 
-| مرحله | عملکرد کلیدی | بودجه تاخیر |
+| مرحله | عملکرد کلیدی | ترد / بودجه تاخیر |
 | --- | --- | --- |
-| **Stage 0: Hook & KeyGate** | pass-through فوری کلیدهای عادی، نادیده‌گرفتن تزریق‌های خودمان (`dwExtraInfo` + `LLKHF_INJECTED`)، صف کوتاه `KeyGate` حین `SendInput`، `Enter Guard` از روی حکم پیش‌محاسبه‌شده. | تصمیم ≤ `6.5 µs` |
-| **Stage 1: Hard Shields** | استثنای `password manager`/`terminal`/`game`، بررسی کش‌شده‌ی `UIA IsPassword` فقط روی عنصر فوکوس‌شده (بدون خواندن متن)، `Entropy ≥ 3.8 bits/char`، `seed phrase`، URL/ایمیل/مسیر، `camelCase`/`snake_case`/ALL-CAPS، محافظت پس از سوییچ دستی. | < `2 µs` |
-| **Stage 2: Decoder & Normalizer** | تبدیل `(text_en, text_fa)` روی `EN ⇄ آخرین HKL فعال فارسی` با `GUITHREADINFO` + `ToUnicodeEx(..., 0x4, hkl)` (کش‌شده به ازای `HKL`)، پرچم `Shift`، `ZWNJ` و `normalize_fa`. | < `5 µs` |
-| **Stage 3: Single-Word Triage** | جستجوی `FST` + `Zipf` + تشخیص دقیق برخورد + در فاز ۲ مدل خالص Rust **`CharGRU-LM` سه‌کلاسه (`EN`/`FA`/`Finglish` pass-through)** روی worker. | < `200 µs` (worker) |
-| **Stage 4: Context & Ambiguity** | مومنتوم جمله + قواعد همسایگی + نسبت فرکانس در نبود کانتکست + بافر معلق (۲ کلمه / ۲۴ کاراکتر) + **`ContextGRU-LM`** (با داده‌ی EN + FA + کد-سوییچینگ + Finglish) + کالیبراسیون **`EWMA`**. | < `1 ms` (worker) |
-| **Stage 5: Action Router** | اجرای Tier 1/2/3 با `SendInput` (سریع) یا `ClipboardSnapshot` ایمن (انتخاب‌های طولانی) و تغییر لی‌آوت روی ترد دارای فوکوس (`WM_INPUTLANGCHANGEREQUEST` با fallback). | — |
+| **Stage 0: Hook & KeyGate** | pass-through فوری کلیدهای عادی، برچسب ۳گانه‌ی `dwExtraInfo` (`OWN_KEY` / `REPLAYED_KEY` / نادیده‌گرفتن تزریق خارجی و `VK_PACKET=0xE7`)، فیلتر `scan_code == 541` (`AltGr` fake `LCtrl`) و کلیدهای گیم‌پد (`0x07`, `0x88..8F`, `0xC3..DA`)، تشخیص `foreignBurst` (`≥2` در `≤15ms`)، قفل‌نشده `KeyClaims` با `token_seq` + `TTL=10s` برای `Enter Guard`. | **Hook thread: کل مسیر هم‌زمان ≤ `6.5 µs` (با کنترل `p99`)** |
+| **Stage 1: Hard Shields** | **`source_lang`-aware!** (بدون اجرای `camelCase`/`ALL-CAPS` روی `FA→EN` و تعویق آن روی `EN→FA` وقتی کلیدهای Shift کلمه‌ی فارسی معتبر می‌سازند مثل `می‌خوام`/`پروژه`/`قرآن`/`مسئله`!)؛ استثنای `password managers`/RDP/VM/`terminal`/`xterm-helper-textarea`/بازی (`SHQueryUserNotificationState` + `recentExe`)؛ `UIA IsPassword` **fail-closed** با ابطال روی `FocusChanged`/`Tab`/کلیک/`Enter`؛ سپر اسرار (`len*H` با `[u16;128]` + hex/UUID/Base32/prefix/3+ class/`len>24`) + `SeedTracker` (۴ کلمه BIP-39 روی خام + معادل)؛ URL/email/path/`0x`/version/domain؛ محافظت پس از سوییچ دستی (`SHORTCUT_SWITCH_WINDOW=700ms`). | **Hook/Fast path (بدون تخصیص heap، زیر `1.5 µs`)** |
+| **Stage 2: Decoder & Normalizer** | تبدیل `(text_en, text_fa)` روی `EN ⇄ آخرین HKL فعال فارسی` با `GUITHREADINFO.hwndFocus` + `ToUnicodeEx(..., 0x4, hkl)` (کش‌شده به ازای `HKL`)، `KeyCode`/`caps_lock`/`alt_gr`/`is_zwnj`، حفظ پرچم `Shift`، `ZeroizeOnDrop` روی `DecodedPair` و `lookup_fa_normalized` بدون تکرار نرمال‌سازی. | **Hook/Fast path (`< 2.5 µs` در کش گرم)** |
+| **Stage 3: Single-Word Triage** | جستجوی `FST`/`trie` ذخیره‌کننده‌ی `(count, max_freq)` روی نود + `Zipf×1000` + تشخیص دقیق برخورد + در فاز ۲ **`CharGRU-LM` سه‌کلاسه (`EN`/`FA`/`Finglish` pass-through)** + fallback بدون-ZWNJ در `fa.fst`. | **Worker thread: `< 200 µs`** |
+| **Stage 4: Context & Ambiguity** | مومنتوم عددصحیح `i16` (`[-50, +50]`) + `lookback`/`Sandwich`/`DualRatio` + `name_reading` (`[u8;48]`) + بافر معلق (۲ کلمه / ۲۴ کاراکتر) + **`ContextGRU-LM`** (`GruScratch`, `prefix_cache`, `score_candidate_deconfounded`) + **`layout_back` متقارن** (بدون `is_lowercase()`) + `EWMA` نامتقارن `base+delta`. | **Worker thread: `< 1 ms` (کل Stage 3+4 `< 1 ms`)** |
+| **Stage 5: Action Router & Injector** | مسیر سریع `EM_SETSEL`/`EM_REPLACESEL` در Edit/RichEdit · `SendInput` با `VK_MENU_MASK=0xE8`، `KEYEVENTF_EXTENDEDKEY` روی right/Win mods و arrows، `dropCompletion` (`VK_DELETE`)، `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`، **پروفایل اختصاصی Win11 Notepad (`RichEditD2DPT`: `DELETE_GAP=40ms` + real-key pacing)**، شکافتن تکرار `rr→r` در Chromium، `prepare_layout_for` (Word)، **بدون RTL `Shift+Left`** · در انتخاب دستی: `ClipboardSnapshot` (`MarkPrivate`، `IsEditorLineCopy`، `GetClipboardSequenceNumber`، fail-closed rich-format، `QS_SENDMESSAGE`+`TIMER_LATE_CLIP`) · `request_hkl` به `hwndFocus` + `foreground` + `GA_ROOT` با `note_unconfirmed_switch`. | **Async worker (خارج از Hook)** |
 
 ---
 
 ## ۴. ساختار پیشنهادی مخزن (`planned`, Rust Workspace)
 
-*(کل باینری چندمگابایتی، Pure Rust بدون `ONNX Runtime` DLL، RAM idle `< 30 MB`، مدل‌های پایه آفلاین و توکار.)*
+*(کل باینری چندمگابایتی، Pure Rust بدون `ONNX Runtime` DLL، RAM idle `< 30 MB`؛ **دیکشنری‌ها و آرتیفکت‌های `CC BY-SA 4.0` هرگز با `include_bytes!` داخل باینری `MIT OR Apache-2.0` تعبیه نمی‌شوند** و به‌صورت فایل‌های دیتای جداگانه در پکیج آفلاین همراه با attribution کامل قرار می‌گیرند.)*
 
 ```text
 auto-keyboard-layout/
@@ -95,8 +97,8 @@ auto-keyboard-layout/
 
 ## ۵. مرزهای اعتماد، خطا، لایسنس و نبود `database.md`
 
-- **مرزهای اعتماد و حریم خصوصی:** صفر تماس شبکه در کدهای Rust، صفر لاگ خام کلید روی دیسک، `Zeroize` روی بافرهای حساس، بررسی عنوان پنجره فقط در RAM ([ADR-004](decisions.md#adr-004-non-blocking-hook--65-µs--flag-only-uia-ispassword-check), [ADR-005](decisions.md#adr-005-plaintext-user-editable-exception-store-with-secret-veto), [ADR-006](decisions.md#adr-006-in-ram-window-title-check-for-web-chats)).
-- **مرزهای لایسنس:** کد `MIT OR Apache-2.0`؛ دیتای `FrequencyWords` جدا تحت `CC BY-SA 4.0`؛ ریپوهای `GPL-3.0` فقط clean-room ([ADR-002](decisions.md#adr-002-strict-clean-room-for-gpl-30-and-separate-data-licensing)).
+- **مرزهای اعتماد و حریم خصوصی:** صفر تماس شبکه در کدهای Rust، صفر لاگ خام کلید روی دیسک (حتی در خطاهای داخلی!)، `Zeroize`/`ZeroizeOnDrop` روی `DecodedPair` و بافرهای حساس + `VirtualLock` روی `WordBuffer`، کش ناهم‌زمان عنوان پنجره فقط در RAM با `SetWinEventHook` و حذف unread badge `(N) ` (هرگز `GetWindowTextW` در hook)، وتوی سخت اسرار در `ExceptionStore` و نوشتن اتمی (temp+rename) + مالکیت IPC در فاز ۳ (`app-tray`) ([ADR-004](decisions.md#adr-004-non-blocking-hook--65-µs--flag-only-uia-ispassword-check), [ADR-005](decisions.md#adr-005-plaintext-user-editable-exception-store-with-secret-veto), [ADR-006](decisions.md#adr-006-in-ram-window-title-check-for-web-chats), [ADR-009](decisions.md#adr-009-pre-implementation-audit--11-repo-dissection-hardening)).
+- **مرزهای لایسنس:** کد `MIT OR Apache-2.0`؛ دیتای `FrequencyWords` به‌صورت فایل مجزا تحت `CC BY-SA 4.0` با ذکر کامل OpenSubtitles و شرح تغییرات (§3(a))؛ پیش از آموزش وزن‌های فاز ۲ روی دیتای `CC BY-SA` ممیزی لایسنس اجباری انجام می‌شود؛ ریپوهای `GPL-3.0` فقط clean-room ([ADR-002](decisions.md#adr-002-strict-clean-room-for-gpl-30-and-separate-data-licensing), [ADR-009](decisions.md#adr-009-pre-implementation-audit--11-repo-dissection-hardening)).
 - **رفتار در خطا:**
   - پنجره‌ی Elevated/UIPI → بدون اجبار به Admin، اطلاع شفاف در UI.
   - کندی/بی‌جوابی `UIA` → fallback به لیست `exe` + `Entropy Shield` + `seed phrase`.
@@ -113,8 +115,8 @@ auto-keyboard-layout/
 | فاز | دامنه | معیار عبور (Exit Criteria) |
 | --- | --- | --- |
 | **فاز ۰ — زیرساخت و سندباکس آفلاین** *(برنامه‌ی دقیق آماده)* | workspace و لایسنس‌ها، `core-types`/`layout`/`guards`/`detect`/`akl-cli`، ممیزی لایسنس دیتا (`CC BY-SA 4.0`)، جدول کامل برخوردهای دو لی‌آوت، `vectors.json` / `golden_cases.json` / `zero_fp_corpus.json`. | صفر FP روی `zero_fp_corpus`، ۱۰۰٪ عبور بردارهای دو لی‌آوت، میانگین تاخیر `≤ 6.5 µs`، گزارش آماری برخوردها. |
-| **فاز ۱ — هسته‌ی امن ویندوز (۷★)** | `platform-win` + `app-tray` مینیمال + `UIA IsPassword` + `SendInput` + `ClipboardSnapshot` و میانبر دستی تبدیل متن + Undo پشته‌ای ۸ کلمه + پاپ‌آپ ساده `Tab`؛ مرز کلمه فقط فاصله/کنترلی؛ برخوردهای دقیق فعلاً `hard-skip`. | تاخیر تصمیم `≤ 6.5 µs`، تست واقعی بی‌نقص در Notepad، Chrome/Edge، Telegram Desktop، WhatsApp، Word، Obsidian، VS Code و Windows Terminal. |
-| **فاز ۲ — ابهام و کانتکست (۱۰★)** | `CharGRU-LM` سه‌کلاسه (`EN/FA/Finglish`) + `ContextGRU-LM` خالص Rust، اصلاح پس‌رو (۲ کلمه / ۲۴ کاراکتر)، `Enter Guard` دسکتاپ/وب، `Auto-Return`، شکستن زیرتوکن‌های `. - @ #` (`API-کلید`، `sghl.`) و تشخیص میان‌کلمه. | استنتاج `< 1 ms`، جهش محسوس recall روی برخوردها با حفظ FP نزدیک به `0%` روی `zero_fp_corpus`. |
+| **فاز ۱ — هسته‌ی امن ویندوز (۷★)** | `platform-win` + `app-tray` مینیمال + `UIA IsPassword` fail-closed + `pwhint` + `EM_REPLACESEL`/`SendInput` (با پروفایل Notepad و چک `SendInput`) + `ClipboardSnapshot` ایمن و میانبر دستی + Undo پشته‌ای ۸ کلمه + پاپ‌آپ ساده `Tab` (الگوی `CaretProbe`)؛ مرز فقط فاصله/کنترلی؛ **برخوردهای دقیق و کلمات ۲حرفی فعلاً `hard-skip` / `OfferTab`**. | `p99` و میانگین تصمیم hook `≤ 6.5 µs`، تست واقعی بی‌نقص در Notepad ویندوز ۱۱، Chrome/Edge، Telegram Desktop، WhatsApp، Word، Obsidian، VS Code (با `xterm-helper-textarea`) و Windows Terminal. |
+| **فاز ۲ — ابهام و کانتکست (۱۰★)** | `CharGRU-LM` سه‌کلاسه (`EN/FA/Finglish`) + `ContextGRU-LM` خالص Rust (`GruScratch`، `score_candidate_deconfounded`)، `trie` پیشوندی با `(count, max_freq)` روی نود، اصلاح پس‌رو (۲ کلمه / ۲۴ کاراکتر)، `re-eval origin`، `Enter Guard` دسکتاپ/وب با `SetWinEventHook` + `token_seq`، `layout_back` متقارن، شکستن زیرتوکن‌های `. - @ #` (`API-کلید`، `NumberFix`) و تشخیص میان‌کلمه. | استنتاج worker `< 1 ms`، جهش محسوس recall روی برخوردها با حفظ FP نزدیک به `0%` روی `zero_fp_corpus`، ممیزی لایسنس دیتای آموزش. |
 | **فاز ۳ — تطبیقی و آماده انتشار (۱۱★)** | کالیبراسیون خاموش `EWMA`، یادگیری خودکار «پاک‌کردن و دوباره‌زدن»، `settings-ui` ایزوله (Windows 11 RTL `Vazirmatn` + CRUD لیست استثناها + aim picker + فیلد تست)، غلط‌گیر تک‌حرفی اختیاری، بسته‌بندی و انتشار SHA-256 / WinGet / Scoop (+ امکان PR به پروژه‌های `MIT/Apache-2.0`). | بیلدهای قابل‌تکرار، تست end-to-end UX، مستندات `operations.md`. |
 
 *(موارد سپرده‌شده به زمان اجرا: نام نهایی crates و باینری، فرمت دقیق فایل‌های دودویی مدل/config، انتخاب ابزارک `settings-ui` در شروع فاز ۳، هایپرپارامترهای دقیق مدل‌ها در فاز ۲.)*

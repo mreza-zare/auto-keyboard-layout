@@ -12,8 +12,8 @@
 | [AGENTS.md](../AGENTS.md) | `current` | قبل از هر کار ایجنتی | قواعد نگهداری مستندات، خط قرمزهای لایسنس و بودجه‌ی تاخیر |
 | [product.md](product.md) | `current` *(با بخش‌های planned)* | تصمیمات محصول و UX | بیانیه مالک، Design Thinking، `frictionless`، نردبان ۱۱ ستاره، قوانین UX سه‌سطحی، میانبرها و ضد-اهداف |
 | [architecture.md](architecture.md) | `current` *(با بخش‌های planned)* | کارهای فنی، معماری و فازبندی | برخوردهای واقعی `EN×FA`، تله‌ی مرز کلمه، پایپ‌لاین ۶مرحله‌ای، ساختار crateها، مرز اعتماد/خطا/لایسنس، علت نبود `database.md` و نقشه راه فازهای ۰ تا ۳ |
-| [decisions.md](decisions.md) | `current` | قبل از تغییر تصمیمات کلیدی | ثبت ADR-001 تا ADR-008 همراه با زمینه، دلیل و پیامد |
-| [oss-research.md](oss-research.md) | `reference` | انتخاب اجزا، بررسی لایسنس و PRها | تجزیه‌ی ۱۱ ریپو به ۱۲ جزء فنی، گزینش Best-of-Breed و ۶ مسئله‌ی حل‌نشده |
+| [decisions.md](decisions.md) | `current` | قبل از تغییر تصمیمات کلیدی | ثبت ADR-001 تا ADR-009 همراه با زمینه، دلیل و پیامد |
+| [oss-research.md](oss-research.md) | `reference` | انتخاب اجزا، بررسی لایسنس و PRها | تشریح کدبه‌کد ۱۱ ریپو، ماتریس Best-of-Breed و فهرست موارد ردشده |
 | [Phase 0 plan](superpowers/plans/2026-12-29-phase-0-groundwork-and-offline-sandbox.md) | `planned` | اجرای فاز ۰ | ۷ تسک TDD برای راه‌اندازی workspace، دو لی‌آوت فارسی، گاردها، کورپوس/برخوردها و CLI آفلاین `akl` |
 
 ## اسناد شرطی (هنوز نیاز یا ساخته نشده)

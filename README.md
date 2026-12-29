@@ -10,8 +10,8 @@ Automatically detect and switch keyboard language while typing (**English ⇄ Pe
 
 - **[product.md](docs/product.md)** — قطب‌نمای ۱۱ ستاره، `frictionless`، قوانین UX و محدودیت‌ها
 - **[architecture.md](docs/architecture.md)** — پایپ‌لاین فنی، برخوردهای `EN×FA`، ساختار crateها و نقشه راه فازهای ۰ تا ۳
-- **[decisions.md](docs/decisions.md)** — تصمیمات ماندگار (`ADR-001` تا `ADR-008`)
-- **[oss-research.md](docs/oss-research.md)** — بررسی ریپوهای اوپن‌سورس و گزینش بهترین جزء
+- **[decisions.md](docs/decisions.md)** — تصمیمات ماندگار (`ADR-001` تا `ADR-009`)
+- **[oss-research.md](docs/oss-research.md)** — تشریح کدبه‌کد ۱۱ ریپوی اوپن‌سورس و گزینش بهترین جزء
 
 ## لایسنس
 
