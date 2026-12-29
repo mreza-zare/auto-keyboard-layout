@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/core-types",
+    "crates/layout",
+    "crates/guards",
+    "crates/detect",
 ]
 
 [workspace.package]
