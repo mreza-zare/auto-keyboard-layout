@@ -2,7 +2,17 @@
 
 Automatically detect and switch keyboard language while typing (**English ⇄ Persian** on Windows) — built for a frictionless, fast, privacy-first, and accurate bilingual typing experience.
 
-> **وضعیت فعلی:** فاز تحقیق، طراحی و برنامه‌ریزی کامل شده است؛ هنوز کد اجرایی نوشته نشده و قدم بعدی پیاده‌سازی [فاز ۰](docs/superpowers/plans/2026-12-29-phase-0-groundwork-and-offline-sandbox.md) است.
+> **وضعیت فعلی:** **فاز ۰ (هسته‌ی آفلاین، نگاشت دو لی‌آوت فارسی، گاردهای امنیتی، کورپوس/برخوردهای واقعی `EN×FA` و سندباکس `akl`) پیاده‌سازی شده است.** فازهای ۱ تا ۳ (hook ویندوز، مدل‌های کانتکست و UI) برنامه‌ریزی‌شده (`planned`) هستند.
+
+## اجرای سریع سندباکس آفلاین (`akl`)
+
+```powershell
+cargo test --workspace --release
+cargo run --release -p akl-cli -- eval
+cargo run --release -p akl-cli -- test "of sghl ]x,vd salam docker ls 123"
+cargo run --release -p akl-cli -- collisions --top 25
+cargo run --release -p akl-cli -- bench --iters 200000
+```
 
 ## مستندات
 

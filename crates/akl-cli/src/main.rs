@@ -1,0 +1,363 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use core_types::{ActionTier, AppConfig, DecisionReason, KeyEvent, Lang, PersianLayoutKind};
+use detect::{build_fst_from_tsv, Detector, Lexicon};
+use guards::{ExceptionStore, GuardContext};
+use layout::keymaps::ascii_to_physical;
+use serde::Deserialize;
+
+#[derive(Parser)]
+#[command(name = "akl", about = "Offline sandbox CLI for auto-keyboard-layout (EN <-> FA)")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliLang {
+    En,
+    Fa,
+}
+
+impl From<CliLang> for Lang {
+    fn from(v: CliLang) -> Self {
+        match v {
+            CliLang::En => Lang::En,
+            CliLang::Fa => Lang::Fa,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliLayout {
+    Standard,
+    Legacy,
+}
+
+impl From<CliLayout> for PersianLayoutKind {
+    fn from(v: CliLayout) -> Self {
+        match v {
+            CliLayout::Standard => PersianLayoutKind::Standard,
+            CliLayout::Legacy => PersianLayoutKind::Legacy,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Build external CC BY-SA 4.0 FST lexicons from normalized TSV files.
+    BuildFst {
+        #[arg(long, default_value = "data/en_freq.tsv")]
+        en_tsv: PathBuf,
+        #[arg(long, default_value = "data/fa_freq.tsv")]
+        fa_tsv: PathBuf,
+        #[arg(long, default_value = "data/en.fst")]
+        en_out: PathBuf,
+        #[arg(long, default_value = "data/fa.fst")]
+        fa_out: PathBuf,
+    },
+    /// Inspect per-token decisions for a phrase.
+    Test {
+        phrase: String,
+        #[arg(long, value_enum, default_value = "en")]
+        from: CliLang,
+        #[arg(long, value_enum, default_value = "standard")]
+        layout: CliLayout,
+        #[arg(long, default_value = "data/en.fst")]
+        en_fst: PathBuf,
+        #[arg(long, default_value = "data/fa.fst")]
+        fa_fst: PathBuf,
+    },
+    /// Evaluate golden cases and zero-false-positive corpus.
+    Eval {
+        #[arg(long, default_value = "data/golden_cases.json")]
+        golden: PathBuf,
+        #[arg(long, default_value = "data/zero_fp_corpus.json")]
+        zero_fp: PathBuf,
+        #[arg(long, default_value = "data/en.fst")]
+        en_fst: PathBuf,
+        #[arg(long, default_value = "data/fa.fst")]
+        fa_fst: PathBuf,
+    },
+    /// Show top real EN x FA collisions from extracted TSV.
+    Collisions {
+        #[arg(long, default_value_t = 30)]
+        top: usize,
+        #[arg(long, value_enum, default_value = "standard")]
+        layout: CliLayout,
+    },
+    /// Benchmark decision latency across a varied realistic corpus (gates: avg <= 6.5 us, p99 <= 20 us).
+    Bench {
+        #[arg(long, default_value_t = 200_000)]
+        iters: usize,
+        #[arg(long, default_value = "data/en.fst")]
+        en_fst: PathBuf,
+        #[arg(long, default_value = "data/fa.fst")]
+        fa_fst: PathBuf,
+    },
+}
+
+#[derive(Deserialize)]
+struct GoldenFile {
+    cases: Vec<GoldenCase>,
+}
+
+#[derive(Deserialize)]
+struct GoldenCase {
+    raw: String,
+    from: String,
+    layout: String,
+    expected_tier: String,
+    #[serde(default)]
+    expected_replacement: Option<String>,
+    #[serde(default)]
+    expected_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ZeroFpFile {
+    cases: Vec<ZeroFpCase>,
+}
+
+#[derive(Deserialize)]
+struct ZeroFpCase {
+    raw: String,
+    from: String,
+    layout: String,
+    category: String,
+}
+
+fn parse_lang(s: &str) -> Lang {
+    match s {
+        "en" => Lang::En,
+        "fa" => Lang::Fa,
+        other => panic!("unknown lang: {other}"),
+    }
+}
+
+fn parse_layout(s: &str) -> PersianLayoutKind {
+    match s {
+        "standard" => PersianLayoutKind::Standard,
+        "legacy" => PersianLayoutKind::Legacy,
+        other => panic!("unknown layout: {other}"),
+    }
+}
+
+fn tier_name(t: ActionTier) -> &'static str {
+    match t {
+        ActionTier::PassThrough => "PassThrough",
+        ActionTier::AutoFix => "AutoFix",
+        ActionTier::DeferAmbiguous => "DeferAmbiguous",
+        ActionTier::OfferTab => "OfferTab",
+    }
+}
+
+fn reason_name(r: DecisionReason) -> String {
+    match r {
+        DecisionReason::Guard(s) => format!("Guard({s:?})"),
+        other => format!("{other:?}"),
+    }
+}
+
+fn load_detector(en_fst: &Path, fa_fst: &Path) -> Result<Detector, String> {
+    let lex = Lexicon::load_from_paths(en_fst, fa_fst)
+        .map_err(|e| format!("failed to load FSTs ({}, {}): {e}", en_fst.display(), fa_fst.display()))?;
+    Ok(Detector::new(lex, AppConfig::default()))
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => code,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode, String> {
+    match cli.cmd {
+        Command::BuildFst { en_tsv, fa_tsv, en_out, fa_out } => {
+            let en_n = build_fst_from_tsv(&en_tsv, &en_out).map_err(|e| e.to_string())?;
+            let fa_n = build_fst_from_tsv(&fa_tsv, &fa_out).map_err(|e| e.to_string())?;
+            println!("Built EN FST ({en_n} entries) -> {}", en_out.display());
+            println!("Built FA FST ({fa_n} entries) -> {}", fa_out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Test { phrase, from, layout, en_fst, fa_fst } => {
+            let det = load_detector(&en_fst, &fa_fst)?;
+            let ex = ExceptionStore::new();
+            let ctx = GuardContext::default();
+            let lang: Lang = from.into();
+            let fa_layout: PersianLayoutKind = layout.into();
+            println!("{:<18} | {:<14} | {:<28} | {:<14} | {}", "raw", "tier", "reason", "en/fa zipf", "replacement");
+            println!("{}", "-".repeat(96));
+            for tok in phrase.split_whitespace() {
+                let d = det.detect_ascii(tok, lang, fa_layout, &ctx, &ex);
+                let zipfs = format!(
+                    "{}/{}",
+                    d.en_zipf.map_or("-".to_owned(), |v| v.to_string()),
+                    d.fa_zipf.map_or("-".to_owned(), |v| v.to_string())
+                );
+                println!(
+                    "{:<18} | {:<14} | {:<28} | {:<14} | {}",
+                    tok,
+                    tier_name(d.tier),
+                    reason_name(d.reason),
+                    zipfs,
+                    d.replacement.as_deref().unwrap_or("-")
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Eval { golden, zero_fp, en_fst, fa_fst } => {
+            let det = load_detector(&en_fst, &fa_fst)?;
+            let ex = ExceptionStore::new();
+            let ctx = GuardContext::default();
+
+            let gf: GoldenFile = serde_json::from_str(&fs::read_to_string(&golden).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            let zf: ZeroFpFile = serde_json::from_str(&fs::read_to_string(&zero_fp).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+
+            let mut golden_fail = 0usize;
+            for c in &gf.cases {
+                let d = det.detect_ascii(&c.raw, parse_lang(&c.from), parse_layout(&c.layout), &ctx, &ex);
+                let got_tier = tier_name(d.tier);
+                let got_reason = reason_name(d.reason);
+                let ok_tier = got_tier == c.expected_tier;
+                let ok_repl = c.expected_replacement.as_deref().map_or(true, |r| d.replacement.as_deref() == Some(r));
+                let ok_reason = c.expected_reason.as_deref().map_or(true, |r| got_reason == r);
+                if !(ok_tier && ok_repl && ok_reason) {
+                    golden_fail += 1;
+                    eprintln!(
+                        "GOLDEN FAIL: raw={:?} from={} layout={} expected=({}, {:?}, {:?}) got=({}, {:?}, {})",
+                        c.raw, c.from, c.layout, c.expected_tier, c.expected_replacement, c.expected_reason,
+                        got_tier, d.replacement, got_reason
+                    );
+                }
+            }
+
+            let mut fp_fail = 0usize;
+            for c in &zf.cases {
+                let d = det.detect_ascii(&c.raw, parse_lang(&c.from), parse_layout(&c.layout), &ctx, &ex);
+                if d.tier == ActionTier::AutoFix {
+                    fp_fail += 1;
+                    eprintln!(
+                        "ZERO-FP FAIL [{}]: raw={:?} -> AutoFix {:?} ({})",
+                        c.category, c.raw, d.replacement, reason_name(d.reason)
+                    );
+                }
+            }
+
+            println!(
+                "Golden: {}/{} passed | Zero-FP: {}/{} clean",
+                gf.cases.len() - golden_fail,
+                gf.cases.len(),
+                zf.cases.len() - fp_fail,
+                zf.cases.len()
+            );
+            Ok(if golden_fail == 0 && fp_fail == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Command::Collisions { top, layout } => {
+            let path = match layout {
+                CliLayout::Standard => "data/collisions_isiri9147.tsv",
+                CliLayout::Legacy => "data/collisions_legacy.tsv",
+            };
+            let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            let lines: Vec<&str> = text.lines().collect();
+            let total = lines.len().saturating_sub(1);
+            println!("File: {path} (total: {total})");
+            if let Some(hdr) = lines.first() {
+                println!("{hdr}");
+            }
+            for line in lines.iter().skip(1).take(top) {
+                println!("{line}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Bench { iters, en_fst, fa_fst } => {
+            let det = load_detector(&en_fst, &fa_fst)?;
+            let ex = ExceptionStore::new();
+            let ctx = GuardContext::default();
+            let raw_samples: [(&str, Lang, PersianLayoutKind); 16] = [
+                ("hello", Lang::En, PersianLayoutKind::Standard),
+                ("sghl", Lang::En, PersianLayoutKind::Standard),
+                ("]x,vd", Lang::En, PersianLayoutKind::Standard),
+                ("ldBo,hl", Lang::En, PersianLayoutKind::Standard),
+                ("mv,Ci", Lang::En, PersianLayoutKind::Standard),
+                ("of", Lang::En, PersianLayoutKind::Standard),
+                ("and", Lang::En, PersianLayoutKind::Standard),
+                ("fun", Lang::En, PersianLayoutKind::Standard),
+                ("leg", Lang::En, PersianLayoutKind::Standard),
+                ("docker", Lang::En, PersianLayoutKind::Standard),
+                ("salam", Lang::En, PersianLayoutKind::Standard),
+                ("https://github.com", Lang::En, PersianLayoutKind::Standard),
+                ("sk-Ab9xQ2mZ7pL4vR1w", Lang::En, PersianLayoutKind::Standard),
+                ("iPhone", Lang::Fa, PersianLayoutKind::Standard),
+                ("\\aj", Lang::En, PersianLayoutKind::Legacy),
+                ("v1.2.3", Lang::En, PersianLayoutKind::Standard),
+            ];
+            let samples: Vec<(Vec<KeyEvent>, Lang, PersianLayoutKind)> = raw_samples
+                .iter()
+                .map(|&(s, lang, lay)| {
+                    let evs = s
+                        .chars()
+                        .map(|c| {
+                            let (code, shift) = ascii_to_physical(c);
+                            KeyEvent {
+                                code,
+                                shift,
+                                caps_lock: false,
+                                ctrl: false,
+                                alt: false,
+                                alt_gr: false,
+                                is_zwnj: false,
+                                timestamp_ms: 0,
+                            }
+                        })
+                        .collect();
+                    (evs, lang, lay)
+                })
+                .collect();
+
+            // Warmup
+            for i in 0..5_000 {
+                let (evs, lang, lay) = &samples[i % samples.len()];
+                let _ = std::hint::black_box(det.detect_events(evs, *lang, *lay, &ctx, &ex));
+            }
+
+            let mut timings_ns = Vec::with_capacity(iters);
+            for i in 0..iters {
+                let (evs, lang, lay) = &samples[i % samples.len()];
+                let start = Instant::now();
+                let _ = std::hint::black_box(det.detect_events(evs, *lang, *lay, &ctx, &ex));
+                timings_ns.push(start.elapsed().as_nanos() as u64);
+            }
+            let sum_ns: u128 = timings_ns.iter().map(|&t| t as u128).sum();
+            let avg_us = (sum_ns as f64) / (iters as f64) / 1000.0;
+            timings_ns.sort_unstable();
+            let p50_us = timings_ns[iters * 50 / 100] as f64 / 1000.0;
+            let p95_us = timings_ns[iters * 95 / 100] as f64 / 1000.0;
+            let p99_us = timings_ns[iters * 99 / 100] as f64 / 1000.0;
+            println!(
+                "iters={iters} avg={avg_us:.3}us p50={p50_us:.3}us p95={p95_us:.3}us p99={p99_us:.3}us"
+            );
+            Ok(if avg_us <= 6.5 && p99_us <= 20.0 {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("LATENCY GATE FAILED (limits: avg <= 6.5us, p99 <= 20.0us)");
+                ExitCode::FAILURE
+            })
+        }
+    }
+}

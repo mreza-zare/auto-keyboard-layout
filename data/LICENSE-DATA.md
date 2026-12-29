@@ -27,7 +27,7 @@ https://creativecommons.org/licenses/by-sa/4.0/
 
 1. Unicode NFC normalization and Persian/Arabic orthography unification (`ي/ى → ی`, `ك → ک`, `ة → ه`, `أ/إ/ٱ → ا`, explicit composition of `هٔ`/`یٔ`/`آ`/`ؤ`, removal of tatweel, vowel diacritics, and invisible BiDi control marks; trimming edge `ZWNJ` while preserving internal `ZWNJ`).
 2. Lowercasing and merging duplicate English entries, plus merging Arabic/Persian duplicate entries after normalization.
-3. Strict per-script filtering (removing punctuation entries, subtitle joins with internal punctuation, stray Latin tokens in Persian, and known English OpenSubtitles contraction fragments such as `ll`, `ve`, `re`, `don`, `isn`, `ain`).
+3. Strict per-script filtering (removing punctuation entries, subtitle joins with internal punctuation, and stray Latin tokens in Persian; retaining English contraction heads and short words such as `won`, `don`, and `ain` so they remain protected against false EN→FA auto-corrections).
 4. Converting raw counts to clamped `zipf_x1000` (`u16` range `0..=9000`) relative to the full raw corpus count per language.
 5. Serializing sorted word-to-`zipf_x1000` maps to compact external `.fst` files.
 6. Computing dual-layout shift-aware `EN × FA` collision tables (`collisions_isiri9147.tsv`, `collisions_legacy.tsv`).

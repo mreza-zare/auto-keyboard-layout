@@ -16,26 +16,8 @@ FA_RE = re.compile(r"^[\u0621-\u0655\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0\u
 EN_ONE_LETTER = {"a", "i"}
 FA_ONE_LETTER = {"و"}
 
-EN_CONTRACTION_FRAGMENTS = {
-    "ll",
-    "ve",
-    "re",
-    "don",
-    "isn",
-    "ain",
-    "didn",
-    "doesn",
-    "wouldn",
-    "shouldn",
-    "couldn",
-    "won",
-    "shan",
-    "aren",
-    "weren",
-    "hasn",
-    "haven",
-    "hadn",
-}
+# Keep OpenSubtitles contraction heads & real short words (won, ain, don, etc.) in en_freq.tsv
+# so they remain protected as valid/collision EN tokens instead of falsely AutoFixing to FA (e.g. ain -> شهد).
 
 INVISIBLE_NOISE = str.maketrans(
     {
@@ -128,7 +110,6 @@ def process_en(in_path: Path, out_path: Path) -> dict[str, int]:
     total_count = sum(c for _, c in entries if c > 0)
     counts: Counter[str] = Counter()
     noise_dropped = 0
-    contractions_dropped = 0
     duplicates_merged = 0
     for word, cnt in entries:
         if cnt <= 0:
@@ -140,9 +121,6 @@ def process_en(in_path: Path, out_path: Path) -> dict[str, int]:
         if len(low) == 1 and low not in EN_ONE_LETTER:
             noise_dropped += 1
             continue
-        if low in EN_CONTRACTION_FRAGMENTS:
-            contractions_dropped += 1
-            continue
         if low in counts:
             duplicates_merged += 1
         counts[low] += cnt
@@ -151,7 +129,6 @@ def process_en(in_path: Path, out_path: Path) -> dict[str, int]:
         "raw_entries": len(entries),
         "total_raw_count": total_count,
         "noise_dropped": noise_dropped,
-        "contractions_dropped": contractions_dropped,
         "duplicates_merged": duplicates_merged,
         "final_entries": len(counts),
     }

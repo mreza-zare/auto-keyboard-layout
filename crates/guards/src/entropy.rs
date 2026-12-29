@@ -117,12 +117,12 @@ pub fn is_base32_secret(s: &str) -> bool {
     has_digit
 }
 
-pub fn is_high_entropy_secret(s: &str, threshold_bits: f64) -> bool {
-    let char_len = s.chars().count();
-    if char_len == 0 {
+/// Unconditional secret formats (prefixes, UUID, hex>=16, Base32>=16, token len>24).
+pub fn is_hard_secret_format(s: &str) -> bool {
+    if s.is_empty() {
         return false;
     }
-    if char_len > 24 {
+    if s.chars().count() > 24 {
         return true;
     }
     for p in SECRET_PREFIXES {
@@ -130,7 +130,15 @@ pub fn is_high_entropy_secret(s: &str, threshold_bits: f64) -> bool {
             return true;
         }
     }
-    if is_uuid(s) || is_hex_run(s, 16) || is_base32_secret(s) {
+    is_uuid(s) || is_hex_run(s, 16) || is_base32_secret(s)
+}
+
+pub fn is_high_entropy_secret(s: &str, threshold_bits: f64) -> bool {
+    let char_len = s.chars().count();
+    if char_len == 0 {
+        return false;
+    }
+    if is_hard_secret_format(s) {
         return true;
     }
     let (mut has_lower, mut has_upper, mut has_digit, mut has_sym) = (false, false, false, false);

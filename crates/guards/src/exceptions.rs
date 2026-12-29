@@ -136,14 +136,15 @@ impl ExceptionStore {
         key_to_store: &str,
         decoded: &DecodedPair,
         source_lang: Lang,
-        fa_lexicon_known: bool,
+        _fa_lexicon_known: bool,
         ctx: &GuardContext,
         cfg: &AppConfig,
     ) -> bool {
         if ctx.is_terminal || !is_plain_single_script_word(key_to_store) {
             return false;
         }
-        if check_hard_guards(decoded, source_lang, fa_lexicon_known, ctx, self, cfg).is_some() {
+        // Always evaluate guards strictly (`fa_lexicon_known = false`) before persisting.
+        if check_hard_guards(decoded, source_lang, false, ctx, self, cfg).is_some() {
             return false;
         }
         self.add_manual(key_to_store)

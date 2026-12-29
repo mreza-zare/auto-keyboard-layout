@@ -76,11 +76,7 @@ fn has_snake_case(s: &str) -> bool {
     false
 }
 
-pub fn classify_token_shield(
-    decoded: &DecodedPair,
-    source_lang: Lang,
-    fa_lexicon_known: bool,
-) -> Option<ShieldReason> {
+pub fn classify_format_shield(decoded: &DecodedPair, source_lang: Lang) -> Option<ShieldReason> {
     let en = decoded.en.as_str();
     if en.is_empty() {
         return None;
@@ -109,7 +105,15 @@ pub fn classify_token_shield(
     if source_lang == Lang::En && is_bare_domain_or_file(en) {
         return Some(ShieldReason::BareDomain);
     }
+    None
+}
 
+pub fn classify_casing_shield(
+    decoded: &DecodedPair,
+    source_lang: Lang,
+    fa_lexicon_known: bool,
+) -> Option<ShieldReason> {
+    let en = decoded.en.as_str();
     // Crucial C1 rule: skip EN casing shields on FA -> EN recovery (iPhone, API),
     // and defer them on EN -> FA when Shift-layer keys form a real Persian word.
     if source_lang == Lang::En && !fa_lexicon_known {
@@ -120,6 +124,14 @@ pub fn classify_token_shield(
             return Some(ShieldReason::AllCaps);
         }
     }
-
     None
+}
+
+pub fn classify_token_shield(
+    decoded: &DecodedPair,
+    source_lang: Lang,
+    fa_lexicon_known: bool,
+) -> Option<ShieldReason> {
+    classify_format_shield(decoded, source_lang)
+        .or_else(|| classify_casing_shield(decoded, source_lang, fa_lexicon_known))
 }

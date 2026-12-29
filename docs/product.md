@@ -8,8 +8,8 @@
 
 ## ۱. وضعیت فعلی (Implemented)
 
-- هنوز هیچ کد اجرایی، باینری یا نصب‌کننده‌ای ساخته نشده است.
-- تحقیق اوپن‌سورس ([oss-research.md](oss-research.md))، طراحی فنی ([architecture.md](architecture.md)) و تصمیمات ماندگار ([decisions.md](decisions.md)) تکمیل و تصویب شده‌اند. قدم بعدی: [برنامه‌ی فاز ۰](superpowers/plans/2026-12-29-phase-0-groundwork-and-offline-sandbox.md).
+- **فاز ۰ (هسته‌ی آفلاین و سندباکس `akl`) پیاده‌سازی و تأیید شده است** (`core-types`, `layout`, `guards`, `detect`, `akl-cli`، بدون هیچ hook ویندوز یا GUI).
+- بخش‌های اپلیکیشن ویندوز، مدل‌های عصبی کانتکست، `Enter Guard` و UI (فازهای ۱ تا ۳) هنوز **`planned`** هستند.
 
 ---
 

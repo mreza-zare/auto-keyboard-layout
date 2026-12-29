@@ -1,0 +1,18 @@
+[package]
+name = "akl-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "akl"
+path = "src/main.rs"
+
+[dependencies]
+core-types = { path = "../core-types" }
+layout = { path = "../layout" }
+guards = { path = "../guards" }
+detect = { path = "../detect" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

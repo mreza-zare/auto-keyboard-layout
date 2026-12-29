@@ -2,9 +2,9 @@ pub mod entropy;
 pub mod exceptions;
 pub mod token_shields;
 
-pub use entropy::{is_high_entropy_secret, shannon_entropy_bits};
+pub use entropy::{is_hard_secret_format, is_high_entropy_secret, shannon_entropy_bits};
 pub use exceptions::ExceptionStore;
-pub use token_shields::classify_token_shield;
+pub use token_shields::{classify_casing_shield, classify_format_shield, classify_token_shield};
 
 use core_types::{AppConfig, DecodedPair, Lang, ShieldReason};
 
@@ -42,15 +42,21 @@ pub fn check_hard_guards(
     {
         return Some(ShieldReason::UserException);
     }
-    // Check deterministic structural tokens before statistical entropy so URLs/emails/paths
-    // report their exact ShieldReason (and still remain strictly blocked from auto-persist).
-    if let Some(reason) = classify_token_shield(decoded, source_lang, fa_lexicon_known) {
+    // Order: structural formats (Url/Email/Path/etc.) -> unconditional secret formats
+    // -> statistical entropy (skipped for real EN->FA Shift/comma words like می‌خواهم / ldBo,hil!)
+    // -> source-aware casing shields (deferred when FA lexicon matches).
+    if let Some(reason) = classify_format_shield(decoded, source_lang) {
         return Some(reason);
     }
-    if is_high_entropy_secret(&decoded.en, cfg.entropy_threshold_bits) {
+    if is_hard_secret_format(&decoded.en) {
         return Some(ShieldReason::HighEntropy);
     }
-    None
+    if !(source_lang == Lang::En && fa_lexicon_known)
+        && is_high_entropy_secret(&decoded.en, cfg.entropy_threshold_bits)
+    {
+        return Some(ShieldReason::HighEntropy);
+    }
+    classify_casing_shield(decoded, source_lang, fa_lexicon_known)
 }
 
 #[cfg(test)]
@@ -94,8 +100,11 @@ mod tests {
         let ex = ExceptionStore::new();
         let ctx = GuardContext::default();
 
+        // EN -> FA Shift-layer words MUST NOT be blocked when FA lexicon knows them
+        // (including 8+ char words with Shift+B ZWNJ + comma like می‌خواهم).
         for (raw, layout) in [
             ("ldBo,hl", PersianLayoutKind::Standard),
+            ("ldBo,hil", PersianLayoutKind::Standard),
             ("mv,Ci", PersianLayoutKind::Standard),
             ("vCdl", PersianLayoutKind::Standard),
             ("rvHk", PersianLayoutKind::Standard),

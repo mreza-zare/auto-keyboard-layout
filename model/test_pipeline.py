@@ -23,22 +23,23 @@ class TestModelPipeline(unittest.TestCase):
         self.assertEqual(normalize_corpus.normalize_fa("\u200cمی  \u200c\u200cخوام\u200c"), "می\u200cخوام")
         self.assertEqual(normalize_corpus.normalize_fa("\u200e\u200bسلام\u200f\ufeff"), "سلام")
 
-    def test_normalize_en_merges_case_drops_contractions_and_clamps_zipf(self) -> None:
+    def test_normalize_en_merges_case_retains_contraction_heads_and_clamps_zipf(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             p_in = Path(tmp) / "en.txt"
             p_out = Path(tmp) / "en_freq.tsv"
-            p_in.write_text("May 100\nmay 200\nain 50\ndon 90\na 1000\nz 500\nof 400\nhello 1\n", encoding="utf-8")
+            p_in.write_text("May 100\nmay 200\nain 50\ndon 90\nwon 120\na 1000\nz 500\nof 400\nhello 1\n", encoding="utf-8")
             stats = normalize_corpus.process_en(p_in, p_out)
             rows = dict(line.split("\t") for line in p_out.read_text(encoding="utf-8").splitlines())
             self.assertIn("may", rows)
             self.assertNotIn("May", rows)
-            self.assertNotIn("ain", rows)
-            self.assertNotIn("don", rows)
+            # Retain ain/don/won so they stay protected from false EN->FA AutoFix (e.g. ain -> شهد).
+            self.assertIn("ain", rows)
+            self.assertIn("don", rows)
+            self.assertIn("won", rows)
             self.assertIn("a", rows)
             self.assertNotIn("z", rows)
             self.assertGreaterEqual(int(rows["hello"]), 0)
             self.assertLessEqual(int(rows["hello"]), 9000)
-            self.assertGreater(stats["contractions_dropped"], 0)
             self.assertGreater(stats["duplicates_merged"], 0)
 
     def test_normalize_fa_drops_punctuation_joined_noise_and_merges_variants(self) -> None:
