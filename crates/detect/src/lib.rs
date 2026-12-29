@@ -141,9 +141,13 @@ impl Detector {
 
         match (source_zipf, target_zipf) {
             (None, Some(tz)) => {
-                // Count Unicode scalar values (never UTF-8 bytes!) for length safety.
+                // Count real Unicode scalar values (excluding UTF-8 byte length and ZWNJ) for length safety.
                 let letter_count = match target_lang {
-                    Lang::Fa => decoded.fa_normalized.chars().count(),
+                    Lang::Fa => decoded
+                        .fa_normalized
+                        .chars()
+                        .filter(|&c| c != '\u{200c}')
+                        .count(),
                     Lang::En => decoded.en.chars().count(),
                 };
                 if letter_count <= 1 {
@@ -199,6 +203,8 @@ mod tests {
         let en_fst = dir.join("en.fst");
         let fa_fst = dir.join("fa.fst");
 
+        // Note: `api` and `github` are synthetic here to verify casing-shield bypass logic on `Lang::Fa`;
+        // OpenSubtitles `en_50k.txt` omits them (see Phase 1 permissive tech-term supplement in docs/architecture.md).
         fs::write(
             &en_tsv,
             "hello\t6500\nof\t7090\nan\t6301\nhi\t5645\ndo\t6785\nid\t4366\nis\t6900\nfad\t3500\nand\t7164\nfun\t5359\nleg\t4746\nlock\t4747\ndocker\t4200\ngithub\t4300\niphone\t4900\napi\t4600\nhello\t6600\n",
@@ -206,7 +212,7 @@ mod tests {
         .unwrap();
         fs::write(
             &fa_tsv,
-            "سلام\t6700\nچطوری\t5400\nشکل\t5500\nخوبی\t5800\nپشت\t5200\nمیخوام\t5900\nپروژه\t4900\nرژیم\t4600\nقرآن\t4700\nمسئله\t5100\nخب\t6538\nشد\t6234\nاه\t5445\nیخ\t4872\nهی\t6177\nهس\t4100\nبشی\t5000\nشدی\t5701\nبعد\t6065\nمثل\t6197\nمخزن\t4063\nو\t7000\nبد\t5900\nمس\t4500\nمد\t4425\nحس\t5300\nپی\t5100\nپر\t5000\n",
+            "سلام\t6700\nچطوری\t5400\nشکل\t5500\nخوبی\t5800\nپشت\t5200\nمیخوام\t5900\nپروژه\t4900\nرژیم\t4600\nقرآن\t4700\nمسئله\t5100\nخب\t6538\nشد\t6234\nاه\t5445\nیخ\t4872\nهی\t6177\nهس\t4100\nبشی\t5000\nشدی\t5701\nبعد\t6065\nمثل\t6197\nمخزن\t4063\nو\t7000\nبد\t5900\nمس\t4500\nمد\t4425\nحس\t5300\nپی\t5100\nپر\t5000\nبه\t7232\n",
         )
         .unwrap();
 
@@ -307,5 +313,18 @@ mod tests {
             det.detect_ascii("sghl", Lang::En, PersianLayoutKind::Standard, &ctx, &ex).reason,
             DecisionReason::Guard(ShieldReason::UserException)
         );
+    }
+
+    #[test]
+    fn test_zwnj_not_counted_toward_two_char_autofix_threshold() {
+        let det = test_detector("zwnj_len");
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        // fBi on Standard decodes to "ب\u{200c}ه" (2 real letters + ZWNJ), matching "به" via strip_zwnj fallback.
+        let d = det.detect_ascii("fBi", Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(d.tier, ActionTier::OfferTab, "2-letter word with ZWNJ must not silently AutoFix: {d:?}");
+        assert_eq!(d.reason, DecisionReason::BorderlineShortWord);
+        assert_eq!(d.replacement.as_deref(), Some("ب\u{200c}ه"));
     }
 }

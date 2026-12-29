@@ -216,4 +216,35 @@ mod tests {
         assert!(ex.remove("docker"));
         assert!(!ex.contains_normalized("docker"));
     }
+
+    #[test]
+    fn test_record_auto_exception_vetoes_casing_on_fa_source_lang() {
+        let cfg = AppConfig::default();
+        let mut ex = ExceptionStore::new();
+        let normal = GuardContext::default();
+
+        assert!(
+            !ex.record_auto_exception(
+                "mypass",
+                &dec("MyPass", PersianLayoutKind::Standard),
+                Lang::Fa,
+                false,
+                &normal,
+                &cfg
+            ),
+            "camelCase/mixed-case EN token on Lang::Fa must not persist to plaintext exceptions"
+        );
+        assert!(
+            !ex.record_auto_exception(
+                "apikey",
+                &dec("APIKEY", PersianLayoutKind::Standard),
+                Lang::Fa,
+                false,
+                &normal,
+                &cfg
+            ),
+            "ALL-CAPS EN token on Lang::Fa must not persist to plaintext exceptions"
+        );
+        assert!(ex.list().is_empty());
+    }
 }

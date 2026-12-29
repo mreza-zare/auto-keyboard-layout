@@ -131,6 +131,19 @@ mod tests {
     }
 
     #[test]
+    fn test_backslash_unshifted_is_not_boundary_on_standard_or_legacy() {
+        let backslash = KeyEvent::char_key('\\', false);
+        assert!(!is_word_boundary_key(&backslash, Lang::En, PersianLayoutKind::Standard));
+        assert!(!is_word_boundary_key(&backslash, Lang::Fa, PersianLayoutKind::Standard));
+        assert!(!is_word_boundary_key(&backslash, Lang::En, PersianLayoutKind::Legacy));
+        assert!(!is_word_boundary_key(&backslash, Lang::Fa, PersianLayoutKind::Legacy));
+
+        let pipe = KeyEvent::char_key('\\', true);
+        assert!(is_word_boundary_key(&pipe, Lang::En, PersianLayoutKind::Standard));
+        assert!(is_word_boundary_key(&pipe, Lang::En, PersianLayoutKind::Legacy));
+    }
+
+    #[test]
     fn test_ctrl_alt_non_altgr_skips_letter_except_legacy_zwnj() {
         let cfg = AppConfig::default();
         let ctrl_c = KeyEvent {

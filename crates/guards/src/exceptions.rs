@@ -6,7 +6,7 @@ use std::path::Path;
 use core_types::{AppConfig, DecodedPair, Lang};
 use layout::normalize_fa;
 
-use crate::{check_hard_guards, GuardContext};
+use crate::{check_hard_guards, classify_casing_shield, GuardContext};
 
 #[derive(Debug, Default)]
 pub struct ExceptionStore {
@@ -84,7 +84,9 @@ impl ExceptionStore {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let tmp = path.with_extension("tmp");
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
         }
         fs::write(&tmp, json)?;
         fs::rename(&tmp, path)
@@ -143,8 +145,11 @@ impl ExceptionStore {
         if ctx.is_terminal || !is_plain_single_script_word(key_to_store) {
             return false;
         }
-        // Always evaluate guards strictly (`fa_lexicon_known = false`) before persisting.
-        if check_hard_guards(decoded, source_lang, false, ctx, self, cfg).is_some() {
+        // Always evaluate guards strictly (`fa_lexicon_known = false`) before persisting,
+        // and check EN casing shields even on `Lang::Fa` so mixed-case/ALL-CAPS secrets never leak.
+        if check_hard_guards(decoded, source_lang, false, ctx, self, cfg).is_some()
+            || classify_casing_shield(decoded, Lang::En, false).is_some()
+        {
             return false;
         }
         self.add_manual(key_to_store)

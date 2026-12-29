@@ -35,7 +35,9 @@ pub fn build_fst_from_tsv(tsv_path: &Path, fst_out: &Path) -> io::Result<usize> 
     }
 
     if let Some(parent) = fst_out.parent() {
-        fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
     let tmp = fst_out.with_extension("fst.tmp");
     let writer = BufWriter::new(File::create(&tmp)?);

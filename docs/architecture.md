@@ -13,8 +13,9 @@
 - **نتایج اندازه‌گیری‌شده‌ی فاز ۰:**
   - واژه‌نامه‌ها (جدا تحت `CC BY-SA 4.0`، بدون `include_bytes!`): `en.fst` **46,693** ورودی · `fa.fst` **37,407** ورودی (`19,703` اصلاح عربی/کثیف، `11,792` ادغام تکراری، `801` حذف نویز)
   - برخوردهای واقعی `EN × FA`: **`ISIRI 9147`: 370** (`342` بدون Shift، `44` مختص Standard) · **`Legacy`: 330** (`310` بدون Shift، `4` مختص Legacy)
-  - ارزیابی آفلاین: **`Golden: 54/54` · `Zero-FP: 84/84` · Rust tests `18/18` · Python tests `5/5`**
-  - بنچمارک (`akl bench --iters 200000`, `--release`): **`avg = 1.799 µs` · `p50 = 1.500 µs` · `p95 = 2.700 µs` · `p99 = 3.500 µs`** (سقف: `avg ≤ 6.5 µs`، `p99 ≤ 20.0 µs`)
+  - ارزیابی آفلاین: **`Golden: 54/54` · `Zero-FP: 84/84` · Rust tests `23/23` · Python tests `5/5`**
+  - بنچمارک (`akl bench --iters 200000`, `--release`): **`avg = 0.769 µs` · `p50 = 0.700 µs` · `p95 = 1.100 µs` · `p99 = 1.300 µs`** (سقف: `avg ≤ 6.5 µs`، `p99 ≤ 20.0 µs`)
+  - **محدودیت شناخته‌شده‌ی کورپوس `en_50k.txt` (پیش‌نیاز فاز ۱):** OpenSubtitles واژه‌های `api`، `github`، `sdk`، `cfg` و `svg` را ندارد؛ بنابراین بازیابی `FA→EN` برای `API`/`GitHub` در دیتای فعلی انجام نمی‌شود و `sdk`→`سین`، `cfg`→`زبل`، `svg`→`سرل` در `EN→FA` هنوز نیاز به یک مکمل جداگانه و کم‌حجم `MIT` برای اصطلاحات/اختصارات فنی (خارج از فایل‌های `CC BY-SA 4.0`) پیش از فعال‌سازی `AutoFix` خاموش در فاز ۱ دارند.
 
 ---
 
@@ -121,7 +122,7 @@ auto-keyboard-layout/
 | فاز | دامنه | معیار عبور (Exit Criteria) |
 | --- | --- | --- |
 | **فاز ۰ — زیرساخت و سندباکس آفلاین** *(برنامه‌ی دقیق آماده)* | workspace و لایسنس‌ها، `core-types`/`layout`/`guards`/`detect`/`akl-cli`، ممیزی لایسنس دیتا (`CC BY-SA 4.0`)، جدول کامل برخوردهای دو لی‌آوت، `vectors.json` / `golden_cases.json` / `zero_fp_corpus.json`. | صفر FP روی `zero_fp_corpus`، ۱۰۰٪ عبور بردارهای دو لی‌آوت، میانگین تاخیر `≤ 6.5 µs`، گزارش آماری برخوردها. |
-| **فاز ۱ — هسته‌ی امن ویندوز (۷★)** | `platform-win` + `app-tray` مینیمال + `UIA IsPassword` fail-closed + `pwhint` + `EM_REPLACESEL`/`SendInput` (با پروفایل Notepad و چک `SendInput`) + `ClipboardSnapshot` ایمن و میانبر دستی + Undo پشته‌ای ۸ کلمه + پاپ‌آپ ساده `Tab` (الگوی `CaretProbe`)؛ مرز فقط فاصله/کنترلی؛ **برخوردهای دقیق و کلمات ۲حرفی فعلاً `hard-skip` / `OfferTab`**. | `p99` و میانگین تصمیم hook `≤ 6.5 µs`، تست واقعی بی‌نقص در Notepad ویندوز ۱۱، Chrome/Edge، Telegram Desktop، WhatsApp، Word، Obsidian، VS Code (با `xterm-helper-textarea`) و Windows Terminal. |
+| **فاز ۱ — هسته‌ی امن ویندوز (۷★)** | `platform-win` + `app-tray` مینیمال + `UIA IsPassword` fail-closed + `pwhint` + `EM_REPLACESEL`/`SendInput` (با پروفایل Notepad و چک `SendInput`) + `ClipboardSnapshot` ایمن و میانبر دستی + Undo پشته‌ای ۸ کلمه + پاپ‌آپ ساده `Tab` (الگوی `CaretProbe`) + مکمل کم‌حجم `MIT` اصطلاحات/اختصارات فنی (`api`, `github`, `sdk`, `cfg`, `svg`) جدا از دیتای `CC BY-SA 4.0`؛ مرز فقط فاصله/کنترلی؛ **برخوردهای دقیق و کلمات ۲حرفی فعلاً `hard-skip` / `OfferTab`**. | `p99` و میانگین تصمیم hook `≤ 6.5 µs`، پوشش `sdk`/`cfg`/`svg` در `zero_fp_corpus.json` و بازیابی `API`/`GitHub`، تست واقعی بی‌نقص در Notepad ویندوز ۱۱، Chrome/Edge، Telegram Desktop، WhatsApp، Word، Obsidian، VS Code (با `xterm-helper-textarea`) و Windows Terminal. |
 | **فاز ۲ — ابهام و کانتکست (۱۰★)** | `CharGRU-LM` سه‌کلاسه (`EN/FA/Finglish`) + `ContextGRU-LM` خالص Rust (`GruScratch`، `score_candidate_deconfounded`)، `trie` پیشوندی با `(count, max_freq)` روی نود، اصلاح پس‌رو (۲ کلمه / ۲۴ کاراکتر)، `re-eval origin`، `Enter Guard` دسکتاپ/وب با `SetWinEventHook` + `token_seq`، `layout_back` متقارن، شکستن زیرتوکن‌های `. - @ #` (`API-کلید`، `NumberFix`) و تشخیص میان‌کلمه. | استنتاج worker `< 1 ms`، جهش محسوس recall روی برخوردها با حفظ FP نزدیک به `0%` روی `zero_fp_corpus`، ممیزی لایسنس دیتای آموزش. |
 | **فاز ۳ — تطبیقی و آماده انتشار (۱۱★)** | کالیبراسیون خاموش `EWMA`، یادگیری خودکار «پاک‌کردن و دوباره‌زدن»، `settings-ui` ایزوله (Windows 11 RTL `Vazirmatn` + CRUD لیست استثناها + aim picker + فیلد تست)، غلط‌گیر تک‌حرفی اختیاری، بسته‌بندی و انتشار SHA-256 / WinGet / Scoop (+ امکان PR به پروژه‌های `MIT/Apache-2.0`). | بیلدهای قابل‌تکرار، تست end-to-end UX، مستندات `operations.md`. |
 

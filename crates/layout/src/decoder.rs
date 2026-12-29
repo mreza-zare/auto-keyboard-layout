@@ -133,9 +133,9 @@ pub fn is_word_boundary_key(ev: &KeyEvent, source_lang: Lang, fa_layout: Persian
         | KeyCode::End
         | KeyCode::PageUp
         | KeyCode::PageDown => true,
-        // Never treat ASCII `, ; ' [ ]` (or `\` on Legacy) as word boundaries — they produce Persian letters!
+        // Never treat ASCII `, ; ' [ ]` or unshifted `\` (Windows paths on Standard, `پ` on Legacy) as word boundaries.
         KeyCode::Char(',' | ';' | '\'' | '[' | ']') => false,
-        KeyCode::Char('\\') => fa_layout != PersianLayoutKind::Legacy,
+        KeyCode::Char('\\') => ev.shift,
         KeyCode::Char(_) | KeyCode::Oem102 => false,
     }
 }
