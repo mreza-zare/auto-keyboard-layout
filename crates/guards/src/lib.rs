@@ -1,9 +1,11 @@
 pub mod entropy;
 pub mod exceptions;
+pub mod seed_tracker;
 pub mod token_shields;
 
 pub use entropy::{is_hard_secret_format, is_high_entropy_secret, shannon_entropy_bits};
 pub use exceptions::ExceptionStore;
+pub use seed_tracker::{SeedStatus, SeedTracker};
 pub use token_shields::{classify_casing_shield, classify_format_shield, classify_token_shield};
 
 use core_types::{AppConfig, DecodedPair, Lang, ShieldReason};

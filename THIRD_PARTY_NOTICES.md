@@ -60,3 +60,14 @@ High-level ideas only; **zero code, constants, weights, or heuristic tables copi
 ## 4. External Data (`CC BY-SA 4.0`, NOT under `MIT OR Apache-2.0`)
 
 Derived word-frequency TSV/FST artifacts and collision tables in `data/` originate from **FrequencyWords** by Hermit Dave (https://github.com/hermitdave/FrequencyWords), derived from **OpenSubtitles** (http://www.opensubtitles.org/), licensed under **CC BY-SA 4.0**. See [data/LICENSE-DATA.md](data/LICENSE-DATA.md) for full §3(a) attribution, modification notes, and the strict separation rule (never embedded via `include_bytes!`).
+
+---
+
+## 5. BIP-0039 English Wordlist (`MIT`, `data/bip39_en.txt`)
+
+`data/bip39_en.txt` is the verbatim 2048-word English wordlist from [`bitcoin/bips`](https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt) (`bip-0039/english.txt`), licensed under the **MIT License**:
+
+- Upstream repository: https://github.com/bitcoin/bips
+- File: `bip-0039/english.txt` (2048 lines)
+- Verified SHA-256: `2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda`
+- Purpose: loaded by `crates/guards` (`SeedTracker`) to detect 4-word BIP-0039 runs using a stack-only zeroized `[u8; 8]` lookup buffer with zero user words retained.
