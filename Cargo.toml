@@ -6,6 +6,7 @@ members = [
     "crates/guards",
     "crates/detect",
     "crates/engine",
+    "crates/platform-win",
     "crates/akl-cli",
 ]
 
@@ -21,3 +22,13 @@ zeroize = { version = "1", features = ["derive"] }
 fst = "0.4"
 clap = { version = "4", features = ["derive"] }
 unicode-normalization = "0.1"
+crossbeam-channel = "0.5.17"
+windows = { version = "0.101.0", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
