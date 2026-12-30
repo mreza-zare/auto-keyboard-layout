@@ -1,0 +1,1134 @@
+use crate::paths::{save_config_atomic, AppPaths};
+use crate::popup::PopupAnchorRect;
+use core::ffi::c_void;
+use core_types::{Lang, PersianLayoutKind, Phase1Config};
+use crossbeam_channel::{bounded, select, Receiver, Sender};
+use detect::{Detector, Lexicon};
+use engine::{AppKind, AppProfile, EngineAction, Phase1Engine};
+use guards::{ExceptionStore, GuardContext, SeedTracker};
+use layout::decode_events;
+use platform_win::{
+    active_lang_and_fa_layout, convert_selection_via_clipboard, detect_installed_persian_layouts,
+    inject_replacement, probe_caret, try_virtual_lock_fixed,
+    virtual_unlock_fixed, ClipboardInjectCtx, FocusSafetyState, HookControlEvent, HookHandle,
+    HotkeyKind, InstalledPersianLayout, KeyGate, OsKeymapCache, PasswordFlag, RawHookEvent,
+    RecentExeRing, UiaWorkerHandle, WinEventGuard, WindowSnapshot,
+};
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_APP};
+use zeroize::Zeroize;
+
+pub const WM_APP_UI_CMD: u32 = WM_APP + 20;
+
+const KEY_QUEUE_CAP: usize = 256;
+const HOLD_QUEUE_CAP: usize = 128;
+const CTRL_QUEUE_CAP: usize = 64;
+const SNAP_QUEUE_CAP: usize = 32;
+const RUNTIME_CMD_CAP: usize = 32;
+const UI_CMD_CAP: usize = 64;
+const MANUAL_SAVED_WORD_TTL_MS: u64 = 1000;
+const VK_CAPITAL: u32 = 0x14;
+
+#[derive(Debug, Clone)]
+pub enum UiCommand {
+    ShowTabPopup {
+        text: String,
+        lang: Lang,
+        anchor: PopupAnchorRect,
+        dpi: u32,
+        ttl_ms: u64,
+    },
+    HideTabPopup,
+    UpdatePwHint {
+        lang: Lang,
+        caps_lock: bool,
+        flag: PasswordFlag,
+        anchor: Option<PopupAnchorRect>,
+        dpi: u32,
+    },
+    HidePwHint,
+    SetPaused(bool),
+}
+
+#[derive(Debug, Clone)]
+pub enum RuntimeCommand {
+    TogglePause,
+    SetLayoutOverride(Option<PersianLayoutKind>),
+    Shutdown,
+}
+
+#[derive(Clone)]
+struct SharedUiNotifier {
+    hwnd: isize,
+    tx: Sender<UiCommand>,
+}
+
+impl SharedUiNotifier {
+    fn send(&self, cmd: UiCommand) {
+        let _ = self.tx.try_send(cmd);
+        if self.hwnd != 0 {
+            // SAFETY: Asynchronous `PostMessageW` wakes the tray thread's `GetMessageW` loop.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.hwnd as *mut c_void)),
+                    WM_APP_UI_CMD,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+struct SavedManualWord {
+    text: String,
+    lang: Lang,
+    saved_at_ms: u64,
+}
+
+impl SavedManualWord {
+    fn clear(&mut self) {
+        self.text.zeroize();
+        self.saved_at_ms = 0;
+    }
+}
+
+impl Drop for SavedManualWord {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+pub struct RuntimeStatus {
+    pub sleeping_no_fa_layout: bool,
+    pub startup_error: Option<String>,
+}
+
+pub struct RuntimeHandle {
+    pub status: RuntimeStatus,
+    pub config: Arc<RwLock<Phase1Config>>,
+    pub extra_excluded: Arc<RwLock<Vec<String>>>,
+    pub recent_exes: Arc<RwLock<RecentExeRing>>,
+    pub ui_rx: Receiver<UiCommand>,
+    cmd_tx: Sender<RuntimeCommand>,
+    shutdown: Arc<AtomicBool>,
+    hook: Option<HookHandle>,
+    win_event: Option<WinEventGuard>,
+    worker: Option<JoinHandle<()>>,
+    uia: Option<Arc<UiaWorkerHandle>>,
+}
+
+impl RuntimeHandle {
+    pub fn start(paths: &AppPaths, notify_hwnd: isize) -> Self {
+        let initial_cfg = crate::paths::load_config(&paths.config_json);
+        let config = Arc::new(RwLock::new(initial_cfg.clone()));
+        let extra_excluded = Arc::new(RwLock::new(initial_cfg.excluded_apps.clone()));
+        let recent_exes = Arc::new(RwLock::new(RecentExeRing::new()));
+        let (ui_tx, ui_rx) = bounded::<UiCommand>(UI_CMD_CAP);
+        let (cmd_tx, cmd_rx) = bounded::<RuntimeCommand>(RUNTIME_CMD_CAP);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let notifier = SharedUiNotifier {
+            hwnd: notify_hwnd,
+            tx: ui_tx,
+        };
+
+        let installed_fa = detect_installed_persian_layouts();
+        if installed_fa.is_empty() {
+            return Self {
+                status: RuntimeStatus {
+                    sleeping_no_fa_layout: true,
+                    startup_error: None,
+                },
+                config,
+                extra_excluded,
+                recent_exes,
+                ui_rx,
+                cmd_tx,
+                shutdown,
+                hook: None,
+                win_event: None,
+                worker: None,
+                uia: None,
+            };
+        }
+
+        let tech_opt = paths.tech_supplement.is_file().then_some(paths.tech_supplement.as_path());
+        let lexicon = match Lexicon::load_with_supplement(&paths.en_fst, &paths.fa_fst, tech_opt) {
+            Ok(lex) => lex,
+            Err(err) => {
+                return Self {
+                    status: RuntimeStatus {
+                        sleeping_no_fa_layout: false,
+                        startup_error: Some(format!(
+                            "Failed to load data files from {}: {err}",
+                            paths.data_dir.display()
+                        )),
+                    },
+                    config,
+                    extra_excluded,
+                    recent_exes,
+                    ui_rx,
+                    cmd_tx,
+                    shutdown,
+                    hook: None,
+                    win_event: None,
+                    worker: None,
+                    uia: None,
+                };
+            }
+        };
+
+        let seed_tracker = load_seed_tracker(&paths.bip39_en);
+        let exceptions = load_exceptions(&paths.exceptions_json);
+        let exceptions_mtime = file_mtime(&paths.exceptions_json);
+        let exceptions_path = paths.exceptions_json.clone();
+
+        let gate = Arc::new(KeyGate::new(initial_cfg.hotkeys));
+        let safety = Arc::new(FocusSafetyState::new());
+        let uia = Arc::new(UiaWorkerHandle::new(Arc::clone(&safety)));
+
+        let (key_tx, key_rx) = bounded::<RawHookEvent>(KEY_QUEUE_CAP);
+        let (hold_tx, hold_rx) = bounded::<RawHookEvent>(HOLD_QUEUE_CAP);
+        let (ctrl_tx, ctrl_rx) = bounded::<HookControlEvent>(CTRL_QUEUE_CAP);
+        let (snap_tx, snap_rx) = bounded::<WindowSnapshot>(SNAP_QUEUE_CAP);
+
+        let win_event = match WinEventGuard::start(
+            Arc::clone(&safety),
+            Arc::clone(&uia),
+            Arc::clone(&extra_excluded),
+            Arc::clone(&recent_exes),
+            move |snap| {
+                let _ = snap_tx.try_send(snap);
+            },
+        ) {
+            Ok(guard) => guard,
+            Err(err) => {
+                return Self {
+                    status: RuntimeStatus {
+                        sleeping_no_fa_layout: false,
+                        startup_error: Some(format!("WinEvent hook failed: {err:?}")),
+                    },
+                    config,
+                    extra_excluded,
+                    recent_exes,
+                    ui_rx,
+                    cmd_tx,
+                    shutdown,
+                    hook: None,
+                    win_event: None,
+                    worker: None,
+                    uia: Some(uia),
+                };
+            }
+        };
+
+        let hook = match HookHandle::start(
+            Arc::clone(&gate),
+            Arc::clone(&safety),
+            Arc::clone(&uia),
+            key_tx,
+            hold_tx,
+            ctrl_tx,
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                drop(win_event);
+                return Self {
+                    status: RuntimeStatus {
+                        sleeping_no_fa_layout: false,
+                        startup_error: Some(format!("Keyboard/mouse hook failed: {err:?}")),
+                    },
+                    config,
+                    extra_excluded,
+                    recent_exes,
+                    ui_rx,
+                    cmd_tx,
+                    shutdown,
+                    hook: None,
+                    win_event: None,
+                    worker: None,
+                    uia: Some(uia),
+                };
+            }
+        };
+
+        let worker_cfg = initial_cfg.clone();
+        let worker_gate = Arc::clone(&gate);
+        let worker_safety = Arc::clone(&safety);
+        let worker_uia = Arc::clone(&uia);
+        let worker_shutdown = Arc::clone(&shutdown);
+
+        let worker = thread::Builder::new()
+            .name("akl-worker".to_owned())
+            .spawn(move || {
+                run_worker_loop(
+                    worker_cfg,
+                    lexicon,
+                    seed_tracker,
+                    exceptions,
+                    exceptions_mtime,
+                    exceptions_path,
+                    installed_fa,
+                    worker_gate,
+                    worker_safety,
+                    worker_uia,
+                    worker_shutdown,
+                    key_rx,
+                    hold_rx,
+                    ctrl_rx,
+                    snap_rx,
+                    cmd_rx,
+                    notifier,
+                );
+            })
+            .ok();
+
+        Self {
+            status: RuntimeStatus {
+                sleeping_no_fa_layout: false,
+                startup_error: None,
+            },
+            config,
+            extra_excluded,
+            recent_exes,
+            ui_rx,
+            cmd_tx,
+            shutdown,
+            hook: Some(hook),
+            win_event: Some(win_event),
+            worker,
+            uia: Some(uia),
+        }
+    }
+
+    pub fn toggle_pause(&self) {
+        let _ = self.cmd_tx.try_send(RuntimeCommand::TogglePause);
+    }
+
+    pub fn set_layout_override(&self, paths: &AppPaths, kind: Option<PersianLayoutKind>) {
+        if let Ok(mut cfg) = self.config.write() {
+            cfg.fa_layout_override = kind;
+            let _ = save_config_atomic(&paths.config_json, &cfg);
+        }
+        let _ = self.cmd_tx.try_send(RuntimeCommand::SetLayoutOverride(kind));
+    }
+
+    pub fn exclude_app(&self, paths: &AppPaths, exe: &str) {
+        let norm = exe.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return;
+        }
+        if let Ok(mut cfg) = self.config.write() {
+            if !cfg.excluded_apps.iter().any(|e| e.eq_ignore_ascii_case(&norm)) {
+                cfg.excluded_apps.push(norm.clone());
+                let _ = save_config_atomic(&paths.config_json, &cfg);
+            }
+        }
+        if let Ok(mut ex) = self.extra_excluded.write() {
+            if !ex.iter().any(|e| e.eq_ignore_ascii_case(&norm)) {
+                ex.push(norm);
+            }
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        // Order: unhook LL hooks -> unhook WinEvents -> stop worker (VirtualUnlock + Zeroize)
+        // -> bounded STA UIA shutdown.
+        self.hook.take();
+        self.win_event.take();
+        self.shutdown.store(true, Ordering::Release);
+        let _ = self.cmd_tx.try_send(RuntimeCommand::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.uia.take();
+    }
+}
+
+impl Drop for RuntimeHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[inline]
+fn now_ms() -> u64 {
+    // SAFETY: `GetTickCount64` takes no arguments and is monotonic.
+    unsafe { GetTickCount64() }
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+fn load_seed_tracker(path: &Path) -> SeedTracker {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| SeedTracker::from_wordlist_str(&text).ok())
+        .unwrap_or_else(SeedTracker::empty)
+}
+
+fn load_exceptions(path: &Path) -> ExceptionStore {
+    ExceptionStore::load_from_path(path).unwrap_or_else(|_| ExceptionStore::new())
+}
+
+fn query_hwnd_hkl(hwnd: isize) -> isize {
+    if hwnd == 0 {
+        return 0;
+    }
+    // SAFETY: `GetWindowThreadProcessId` validates `hwnd`.
+    let tid = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut c_void), None) };
+    // SAFETY: `GetKeyboardLayout` accepts 0 or a valid thread ID.
+    unsafe { GetKeyboardLayout(tid) }.0 as isize
+}
+
+fn resolve_preferred_en_hkl(last_en_hkl: isize) -> isize {
+    if last_en_hkl != 0 && ((last_en_hkl as u32) & 0xFFFF) != 0x0429 {
+        return last_en_hkl;
+    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    // SAFETY: Passing `None` queries the active keyboard layout count.
+    let count = unsafe { GetKeyboardLayoutList(None) };
+    if count <= 0 {
+        return 0;
+    }
+    let mut buf = vec![HKL::default(); count as usize];
+    // SAFETY: `buf` is valid writable memory for `count` handles.
+    let written = unsafe { GetKeyboardLayoutList(Some(&mut buf)) };
+    if written <= 0 {
+        return 0;
+    }
+    let slice = &buf[..(written as usize).min(buf.len())];
+    if let Some(us) = slice
+        .iter()
+        .find(|h| ((h.0 as isize as u32) & 0xFFFF) == 0x0409)
+    {
+        return us.0 as isize;
+    }
+    slice
+        .iter()
+        .map(|h| h.0 as isize)
+        .find(|&h| ((h as u32) & 0xFFFF) != 0x0429)
+        .unwrap_or(0)
+}
+
+fn resolve_fa_layout(
+    installed: &[InstalledPersianLayout],
+    layout_override: Option<PersianLayoutKind>,
+    detected: Option<InstalledPersianLayout>,
+    last_fa_hkl: isize,
+) -> (PersianLayoutKind, isize) {
+    if let Some(kind) = layout_override {
+        if let Some(found) = installed.iter().find(|l| l.kind == kind) {
+            return (kind, found.hkl);
+        }
+        let hkl = detected
+            .map(|d| d.hkl)
+            .or_else(|| (last_fa_hkl != 0).then_some(last_fa_hkl))
+            .or_else(|| installed.first().map(|l| l.hkl))
+            .unwrap_or(0);
+        return (kind, hkl);
+    }
+    if let Some(d) = detected {
+        return (d.kind, d.hkl);
+    }
+    if last_fa_hkl != 0 {
+        if let Some(found) = installed.iter().find(|l| l.hkl == last_fa_hkl) {
+            return (found.kind, found.hkl);
+        }
+    }
+    if let Some(std_l) = installed.iter().find(|l| l.kind == PersianLayoutKind::Standard) {
+        return (std_l.kind, std_l.hkl);
+    }
+    if let Some(first) = installed.first() {
+        return (first.kind, first.hkl);
+    }
+    (PersianLayoutKind::Standard, 0)
+}
+
+fn query_caret_or_focus_anchor(
+    hwnd_focus: isize,
+    hwnd_fg: isize,
+    class_name: &str,
+    uia: &UiaWorkerHandle,
+    allow_uia_bounds_fallback: bool,
+) -> Option<(PopupAnchorRect, u32)> {
+    // Strictly called on the worker thread, never on the hook or tray UI thread.
+    if let Some(caret) = probe_caret(hwnd_focus, hwnd_fg, class_name) {
+        return Some((
+            PopupAnchorRect {
+                left: caret.left,
+                top: caret.top,
+                right: caret.right,
+                bottom: caret.bottom,
+            },
+            caret.dpi,
+        ));
+    }
+    if allow_uia_bounds_fallback {
+        let target = if hwnd_focus != 0 { hwnd_focus } else { hwnd_fg };
+        if let Some((left, top, right, bottom)) = uia.query_focus_bounds(target) {
+            // SAFETY: `GetDpiForWindow` returns 0 on invalid HWND.
+            let dpi = unsafe {
+                windows::Win32::UI::HiDpi::GetDpiForWindow(HWND(target as *mut c_void))
+            };
+            let eff_dpi = if dpi == 0 { 96 } else { dpi };
+            return Some((
+                PopupAnchorRect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                eff_dpi,
+            ));
+        }
+    }
+    None
+}
+
+fn resolve_target_hkl(
+    target_lang: Lang,
+    requested_hkl: isize,
+    fa_hkl: isize,
+    last_en_hkl: isize,
+) -> isize {
+    if requested_hkl != 0 {
+        return requested_hkl;
+    }
+    match target_lang {
+        Lang::En => resolve_preferred_en_hkl(last_en_hkl),
+        Lang::Fa => fa_hkl,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_worker_loop(
+    cfg: Phase1Config,
+    lexicon: Lexicon,
+    mut seed_tracker: SeedTracker,
+    mut exceptions: ExceptionStore,
+    mut exceptions_mtime: Option<SystemTime>,
+    exceptions_path: std::path::PathBuf,
+    installed_fa: Vec<InstalledPersianLayout>,
+    gate: Arc<KeyGate>,
+    safety: Arc<FocusSafetyState>,
+    uia: Arc<UiaWorkerHandle>,
+    shutdown: Arc<AtomicBool>,
+    key_rx: Receiver<RawHookEvent>,
+    hold_rx: Receiver<RawHookEvent>,
+    ctrl_rx: Receiver<HookControlEvent>,
+    snap_rx: Receiver<WindowSnapshot>,
+    cmd_rx: Receiver<RuntimeCommand>,
+    notifier: SharedUiNotifier,
+) {
+    let app_cfg = cfg.app.clone();
+    let detector = Detector::new(lexicon, app_cfg.clone());
+    // Contract 1: construct Phase1Engine::with_config(config.app.clone()) so convert_digits matches Detector.
+    let mut engine = Phase1Engine::with_config(app_cfg.clone());
+    let mut keymap_cache = OsKeymapCache::new();
+    let mut layout_override = cfg.fa_layout_override;
+
+    // Contract 6: pin both WordBuffer slices via as_raw_slices_mut() + try_virtual_lock_fixed.
+    let (locked_buf, locked_last) = {
+        let (raw_buf, raw_last) = engine.word_buffer_mut().as_raw_slices_mut();
+        (try_virtual_lock_fixed(raw_buf), try_virtual_lock_fixed(raw_last))
+    };
+
+    let mut current_profile = AppProfile::for_kind(AppKind::Standard);
+    let mut current_fg: isize = 0;
+    let mut current_class = String::new();
+    let mut current_fullscreen = false;
+    let mut last_fa_hkl: isize = 0;
+    let mut last_en_hkl: isize = 0;
+    let mut last_pwhint_state: Option<(PasswordFlag, Lang, bool)> = None;
+    let mut saved_manual_word = SavedManualWord {
+        text: String::new(),
+        lang: Lang::En,
+        saved_at_ms: 0,
+    };
+
+    let refresh_pwhint = |flag: PasswordFlag,
+                          fg: isize,
+                          class_name: &str,
+                          fullscreen: bool,
+                          last_fa: isize,
+                          last_state: &mut Option<(PasswordFlag, Lang, bool)>,
+                          uia: &UiaWorkerHandle,
+                          notifier: &SharedUiNotifier| {
+        if flag != PasswordFlag::Password || fullscreen {
+            if *last_state != Some((PasswordFlag::Safe, Lang::En, false)) {
+                notifier.send(UiCommand::HidePwHint);
+                *last_state = Some((PasswordFlag::Safe, Lang::En, false));
+            }
+            return;
+        }
+        let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
+        let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { fg };
+        let (active_lang, _) = if target_hwnd != 0 {
+            active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa)
+        } else {
+            (Lang::En, None)
+        };
+        let caps = gate.snapshot_raw_event(0, 0, 0, false, 0).caps_lock;
+        let anchor = query_caret_or_focus_anchor(hwnd_focus, hwnd_fg, class_name, uia, true);
+        let (anchor_opt, dpi) = match anchor {
+            Some((rect, d)) => (Some(rect), d),
+            None => (None, 96),
+        };
+        notifier.send(UiCommand::UpdatePwHint {
+            lang: active_lang,
+            caps_lock: caps,
+            flag,
+            anchor: anchor_opt,
+            dpi,
+        });
+        *last_state = Some((flag, active_lang, caps));
+    };
+
+    let do_inject = |hwnd_focus: isize,
+                     hwnd_fg: isize,
+                     span,
+                     text: &str,
+                     trailing_space: bool,
+                     target_lang: Lang,
+                     requested_hkl: isize,
+                     fa_hkl: isize,
+                     last_en: isize,
+                     profile: &AppProfile,
+                     expected_seq: u64| {
+        let resolved_hkl = resolve_target_hkl(target_lang, requested_hkl, fa_hkl, last_en);
+        let held_mods = gate.held_modifiers();
+        // Contract 3: always pair gate.begin_inject(now_ms) with gate.end_inject() even on early abort.
+        gate.begin_inject(now_ms());
+        let res = inject_replacement(
+            hwnd_focus,
+            hwnd_fg,
+            span,
+            text,
+            trailing_space,
+            resolved_hkl,
+            profile,
+            held_mods,
+            gate.typed_seq(),
+            expected_seq,
+            gate.is_injecting(),
+            Some(gate.pending_self_switch_until_ms()),
+            &hold_rx,
+        );
+        gate.end_inject();
+        res
+    };
+
+    while !shutdown.load(Ordering::Acquire) {
+        let tick_ms = if safety.flag() == PasswordFlag::Password {
+            250
+        } else {
+            500
+        };
+
+        select! {
+            recv(cmd_rx) -> msg => {
+                match msg {
+                    Ok(RuntimeCommand::TogglePause) => {
+                        let paused = engine.on_toggle_pause();
+                        gate.clear_tab_offer();
+                        saved_manual_word.clear();
+                        notifier.send(UiCommand::HideTabPopup);
+                        notifier.send(UiCommand::HidePwHint);
+                        notifier.send(UiCommand::SetPaused(paused));
+                    }
+                    Ok(RuntimeCommand::SetLayoutOverride(kind)) => {
+                        layout_override = kind;
+                    }
+                    Ok(RuntimeCommand::Shutdown) | Err(_) => break,
+                }
+            }
+            recv(snap_rx) -> msg => {
+                let Ok(snap) = msg else { break; };
+                if snap.hwnd_fg != current_fg {
+                    engine.on_focus_or_click_or_selection();
+                    seed_tracker.on_sentence_or_focus_reset();
+                    gate.clear_tab_offer();
+                    saved_manual_word.clear();
+                    notifier.send(UiCommand::HideTabPopup);
+                    notifier.send(UiCommand::HidePwHint);
+                    last_pwhint_state = None;
+                }
+                current_fg = snap.hwnd_fg;
+                current_class = snap.class_name;
+                current_profile = snap.profile;
+                current_fullscreen = snap.is_fullscreen_game;
+                gate.set_app_allows_tab_popup(
+                    current_profile.allow_tab_popup && !current_fullscreen && !engine.is_paused(),
+                );
+                let flag = safety.flag();
+                if flag == PasswordFlag::Password {
+                    refresh_pwhint(
+                        flag,
+                        current_fg,
+                        &current_class,
+                        current_fullscreen,
+                        last_fa_hkl,
+                        &mut last_pwhint_state,
+                        &uia,
+                        &notifier,
+                    );
+                } else {
+                    notifier.send(UiCommand::HidePwHint);
+                }
+            }
+            recv(ctrl_rx) -> msg => {
+                let Ok(ctrl_ev) = msg else { break; };
+                match ctrl_ev {
+                    HookControlEvent::MouseClick { .. } => {
+                        engine.on_focus_or_click_or_selection();
+                        seed_tracker.on_sentence_or_focus_reset();
+                        gate.clear_tab_offer();
+                        saved_manual_word.clear();
+                        notifier.send(UiCommand::HideTabPopup);
+                        notifier.send(UiCommand::HidePwHint);
+                        last_pwhint_state = None;
+                    }
+                    HookControlEvent::ManualSwitch { timestamp_ms } => {
+                        // Contract 5: preserve the immediately preceding word briefly so a
+                        // Shift-down ManualSwitch during Ctrl+Shift+Space does not prevent
+                        // empty-selection ManualConvert on the following Space-down.
+                        if !safety.is_protected() && current_profile.kind != AppKind::Excluded {
+                            let (hwnd_focus, _) = platform_win::resolve_target_hwnd();
+                            let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { current_fg };
+                            let (source_lang, detected_fa) = if target_hwnd != 0 {
+                                active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
+                            } else {
+                                (Lang::En, None)
+                            };
+                            let (fa_kind, _) = resolve_fa_layout(&installed_fa, layout_override, detected_fa, last_fa_hkl);
+                            if let Some(word) = engine.word_buffer().last_word_text(source_lang, fa_kind, &app_cfg) {
+                                saved_manual_word.clear();
+                                saved_manual_word.text = word;
+                                saved_manual_word.lang = source_lang;
+                                saved_manual_word.saved_at_ms = timestamp_ms;
+                            }
+                        } else {
+                            saved_manual_word.clear();
+                        }
+                        engine.on_manual_switch(timestamp_ms);
+                        gate.clear_tab_offer();
+                        notifier.send(UiCommand::HideTabPopup);
+                        if safety.flag() == PasswordFlag::Password {
+                            refresh_pwhint(
+                                PasswordFlag::Password,
+                                current_fg,
+                                &current_class,
+                                current_fullscreen,
+                                last_fa_hkl,
+                                &mut last_pwhint_state,
+                                &uia,
+                                &notifier,
+                            );
+                        }
+                    }
+                    HookControlEvent::TabAccepted { timestamp_ms } => {
+                        gate.clear_tab_offer();
+                        notifier.send(UiCommand::HideTabPopup);
+                        if safety.is_protected() || safety.is_terminal_element() || current_fullscreen {
+                            continue;
+                        }
+                        if let Some(EngineAction::AutoReplace {
+                            span,
+                            mut text,
+                            target_lang,
+                            target_hkl,
+                            trailing_space,
+                        }) = engine.on_tab_accept(timestamp_ms, &current_profile)
+                        {
+                            let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
+                            let expected_seq = gate.typed_seq().load(Ordering::Acquire);
+                            let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { hwnd_fg };
+                            let (_, detected_fa) = if target_hwnd != 0 {
+                                active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
+                            } else {
+                                (Lang::En, None)
+                            };
+                            let (_, fa_hkl) = resolve_fa_layout(&installed_fa, layout_override, detected_fa, last_fa_hkl);
+                            let _ = do_inject(
+                                hwnd_focus,
+                                hwnd_fg,
+                                span,
+                                &text,
+                                trailing_space,
+                                target_lang,
+                                target_hkl,
+                                fa_hkl,
+                                last_en_hkl,
+                                &current_profile,
+                                expected_seq,
+                            );
+                            text.zeroize();
+                        }
+                    }
+                    HookControlEvent::Hotkey { kind, timestamp_ms } => {
+                        match kind {
+                            HotkeyKind::TogglePause => {
+                                let paused = engine.on_toggle_pause();
+                                gate.clear_tab_offer();
+                                gate.set_app_allows_tab_popup(
+                                    current_profile.allow_tab_popup && !current_fullscreen && !paused,
+                                );
+                                saved_manual_word.clear();
+                                notifier.send(UiCommand::HideTabPopup);
+                                notifier.send(UiCommand::HidePwHint);
+                                notifier.send(UiCommand::SetPaused(paused));
+                            }
+                            HotkeyKind::Undo => {
+                                gate.clear_tab_offer();
+                                notifier.send(UiCommand::HideTabPopup);
+                                if safety.is_protected() || current_profile.kind == AppKind::Excluded {
+                                    continue;
+                                }
+                                if let Some(EngineAction::UndoReplace {
+                                    span,
+                                    mut text,
+                                    restore_lang,
+                                    restore_hkl,
+                                    trailing_space,
+                                }) = engine.on_undo_hotkey()
+                                {
+                                    let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
+                                    let expected_seq = gate.typed_seq().load(Ordering::Acquire);
+                                    let _ = do_inject(
+                                        hwnd_focus,
+                                        hwnd_fg,
+                                        span,
+                                        &text,
+                                        trailing_space,
+                                        restore_lang,
+                                        restore_hkl,
+                                        last_fa_hkl,
+                                        last_en_hkl,
+                                        &current_profile,
+                                        expected_seq,
+                                    );
+                                    text.zeroize();
+                                }
+                            }
+                            HotkeyKind::ManualConvert => {
+                                gate.clear_tab_offer();
+                                notifier.send(UiCommand::HideTabPopup);
+                                if engine.is_paused()
+                                    || safety.is_protected()
+                                    || current_profile.kind == AppKind::Excluded
+                                {
+                                    saved_manual_word.clear();
+                                    continue;
+                                }
+                                let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
+                                let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { hwnd_fg };
+                                let (source_lang, detected_fa) = if target_hwnd != 0 {
+                                    active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
+                                } else {
+                                    (Lang::En, None)
+                                };
+                                let (fa_kind, fa_hkl) =
+                                    resolve_fa_layout(&installed_fa, layout_override, detected_fa, last_fa_hkl);
+                                let en_hkl = resolve_preferred_en_hkl(last_en_hkl);
+                                let mut fallback_text = engine
+                                    .word_buffer()
+                                    .last_word_text(source_lang, fa_kind, &app_cfg);
+                                let mut fallback_lang = source_lang;
+                                if fallback_text.is_none()
+                                    && !saved_manual_word.text.is_empty()
+                                    && timestamp_ms.saturating_sub(saved_manual_word.saved_at_ms)
+                                        <= MANUAL_SAVED_WORD_TTL_MS
+                                {
+                                    fallback_text = Some(saved_manual_word.text.clone());
+                                    fallback_lang = saved_manual_word.lang;
+                                }
+                                saved_manual_word.clear();
+                                let fallback_ref = fallback_text
+                                    .as_deref()
+                                    .map(|w| (w, fallback_lang));
+                                let expected_seq = gate.typed_seq().load(Ordering::Acquire);
+                                let inject_ctx = ClipboardInjectCtx {
+                                    app: &current_profile,
+                                    en_hkl,
+                                    fa_hkl,
+                                    typed_seq: gate.typed_seq(),
+                                    expected_seq,
+                                    is_injecting: gate.is_injecting(),
+                                    hold_rx: &hold_rx,
+                                    pending_self_switch_until_ms: Some(
+                                        gate.pending_self_switch_until_ms(),
+                                    ),
+                                };
+                                let held_mods = gate.held_modifiers();
+                                let _ = convert_selection_via_clipboard(
+                                    hwnd_focus,
+                                    hwnd_fg,
+                                    &safety,
+                                    held_mods,
+                                    fallback_ref,
+                                    &inject_ctx,
+                                    |selected, lang| {
+                                        engine.convert_manual_text(selected, lang, fa_kind, &app_cfg)
+                                    },
+                                );
+                                gate.end_inject();
+                                if let Some(ref mut ft) = fallback_text {
+                                    ft.zeroize();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            recv(key_rx) -> msg => {
+                let Ok(raw_ev) = msg else { break; };
+                if raw_ev.vk == VK_CAPITAL {
+                    if safety.flag() == PasswordFlag::Password {
+                        refresh_pwhint(
+                            PasswordFlag::Password,
+                            current_fg,
+                            &current_class,
+                            current_fullscreen,
+                            last_fa_hkl,
+                            &mut last_pwhint_state,
+                            &uia,
+                            &notifier,
+                        );
+                    }
+                    continue;
+                }
+
+                // Fail-closed: never buffer or replace while focus safety is Pending/Password
+                // or in a terminal element (`xterm-helper-textarea`).
+                let flag = safety.flag();
+                if flag == PasswordFlag::Password {
+                    engine.on_focus_or_click_or_selection();
+                    gate.clear_tab_offer();
+                    saved_manual_word.clear();
+                    notifier.send(UiCommand::HideTabPopup);
+                    refresh_pwhint(
+                        flag,
+                        current_fg,
+                        &current_class,
+                        current_fullscreen,
+                        last_fa_hkl,
+                        &mut last_pwhint_state,
+                        &uia,
+                        &notifier,
+                    );
+                    continue;
+                }
+                if flag == PasswordFlag::Pending || safety.is_terminal_element() {
+                    engine.on_focus_or_click_or_selection();
+                    gate.clear_tab_offer();
+                    saved_manual_word.clear();
+                    notifier.send(UiCommand::HideTabPopup);
+                    notifier.send(UiCommand::HidePwHint);
+                    continue;
+                }
+                if engine.is_paused() || current_fullscreen || current_profile.kind == AppKind::Excluded {
+                    continue;
+                }
+
+                let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
+                let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { hwnd_fg };
+                // Contract 7: guard hwnd == 0 before calling active_lang_and_fa_layout.
+                let (source_lang, detected_fa) = if target_hwnd != 0 {
+                    active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
+                } else {
+                    (Lang::En, None)
+                };
+                if target_hwnd != 0 {
+                    let hkl_now = query_hwnd_hkl(target_hwnd);
+                    if ((hkl_now as u32) & 0xFFFF) == 0x0429 {
+                        last_fa_hkl = hkl_now;
+                    } else if hkl_now != 0 {
+                        last_en_hkl = hkl_now;
+                    }
+                }
+                let (fa_kind, fa_hkl) =
+                    resolve_fa_layout(&installed_fa, layout_override, detected_fa, last_fa_hkl);
+                if fa_hkl != 0 && layout_override.is_none() && source_lang == Lang::Fa {
+                    last_fa_hkl = fa_hkl;
+                }
+
+                let Some(key_ev) = keymap_cache.raw_to_key_event(
+                    raw_ev.vk,
+                    raw_ev.scan,
+                    raw_ev.shift,
+                    raw_ev.caps_lock,
+                    raw_ev.ctrl,
+                    raw_ev.alt,
+                    raw_ev.alt_gr,
+                    raw_ev.timestamp_ms,
+                    fa_kind,
+                ) else {
+                    continue;
+                };
+
+                // Clear any stale pre-ManualSwitch word once typing resumes.
+                saved_manual_word.clear();
+
+                // Feed SeedTracker on Space word boundary without retaining any user words.
+                let is_space = matches!(key_ev.code, core_types::KeyCode::Space);
+                let mut seed_active = false;
+                if is_space && !engine.word_buffer().is_empty() && !engine.word_buffer().poisoned {
+                    let decoded = decode_events(engine.word_buffer().events(), fa_kind, &app_cfg);
+                    let status = seed_tracker.observe(&decoded, raw_ev.timestamp_ms);
+                    seed_active = status.active_word_run;
+                } else if matches!(key_ev.code, core_types::KeyCode::Enter) {
+                    seed_tracker.on_sentence_or_focus_reset();
+                }
+
+                let source_hkl = if target_hwnd != 0 {
+                    query_hwnd_hkl(target_hwnd)
+                } else {
+                    0
+                };
+                let ctx = GuardContext {
+                    is_password_field: false,
+                    is_password_manager: current_profile.kind == AppKind::Excluded,
+                    is_terminal: current_profile.kind == AppKind::TerminalOrIde
+                        || safety.is_terminal_element(),
+                    manual_switch_protected: false,
+                    seed_phrase_window: seed_active,
+                };
+                let expected_seq = gate.typed_seq().load(Ordering::Acquire);
+
+                let action = engine.on_key_event(
+                    key_ev,
+                    source_lang,
+                    source_hkl,
+                    fa_hkl,
+                    fa_kind,
+                    &current_profile,
+                    &ctx,
+                    &detector,
+                    &exceptions,
+                    raw_ev.timestamp_ms,
+                );
+
+                match action {
+                    EngineAction::PassThrough => {}
+                    EngineAction::ClearState | EngineAction::DismissTabPopup => {
+                        gate.clear_tab_offer();
+                        notifier.send(UiCommand::HideTabPopup);
+                    }
+                    EngineAction::AutoReplace {
+                        span,
+                        mut text,
+                        target_lang,
+                        target_hkl,
+                        trailing_space,
+                    } => {
+                        gate.clear_tab_offer();
+                        notifier.send(UiCommand::HideTabPopup);
+                        let _ = do_inject(
+                            hwnd_focus,
+                            hwnd_fg,
+                            span,
+                            &text,
+                            trailing_space,
+                            target_lang,
+                            target_hkl,
+                            fa_hkl,
+                            last_en_hkl,
+                            &current_profile,
+                            expected_seq,
+                        );
+                        text.zeroize();
+                    }
+                    EngineAction::ShowTabPopup { offer } => {
+                        let expires = offer.created_at_ms.saturating_add(offer.ttl_ms);
+                        gate.set_app_allows_tab_popup(
+                            current_profile.allow_tab_popup && !current_fullscreen && !engine.is_paused(),
+                        );
+                        gate.set_tab_offer(expires);
+                        if let Some((anchor, dpi)) =
+                            query_caret_or_focus_anchor(hwnd_focus, hwnd_fg, &current_class, &uia, false)
+                        {
+                            notifier.send(UiCommand::ShowTabPopup {
+                                text: offer.replacement.clone(),
+                                lang: offer.target_lang,
+                                anchor,
+                                dpi,
+                                ttl_ms: offer.ttl_ms,
+                            });
+                        }
+                    }
+                    EngineAction::UndoReplace {
+                        span,
+                        mut text,
+                        restore_lang,
+                        restore_hkl,
+                        trailing_space,
+                    } => {
+                        let _ = do_inject(
+                            hwnd_focus,
+                            hwnd_fg,
+                            span,
+                            &text,
+                            trailing_space,
+                            restore_lang,
+                            restore_hkl,
+                            fa_hkl,
+                            last_en_hkl,
+                            &current_profile,
+                            expected_seq,
+                        );
+                        text.zeroize();
+                    }
+                }
+            }
+            default(Duration::from_millis(tick_ms)) => {
+                let flag = safety.flag();
+                if flag == PasswordFlag::Password {
+                    refresh_pwhint(
+                        flag,
+                        current_fg,
+                        &current_class,
+                        current_fullscreen,
+                        last_fa_hkl,
+                        &mut last_pwhint_state,
+                        &uia,
+                        &notifier,
+                    );
+                } else if last_pwhint_state
+                    .is_some_and(|(prev_flag, _, _)| prev_flag == PasswordFlag::Password)
+                {
+                    notifier.send(UiCommand::HidePwHint);
+                    last_pwhint_state = Some((flag, Lang::En, false));
+                }
+
+                // Cold reload of user-edited exceptions.json when idle (zero I/O on typing path).
+                let next_mtime = file_mtime(&exceptions_path);
+                if next_mtime != exceptions_mtime {
+                    if let Ok(reloaded) = ExceptionStore::load_from_path(&exceptions_path) {
+                        exceptions = reloaded;
+                        exceptions_mtime = next_mtime;
+                    }
+                }
+            }
+        }
+    }
+
+    // Unlock pinned WordBuffer pages cleanly before exiting thread (WordBuffer::drop zeroizes).
+    let (raw_buf, raw_last) = engine.word_buffer_mut().as_raw_slices_mut();
+    if locked_buf {
+        virtual_unlock_fixed(raw_buf);
+    }
+    if locked_last {
+        virtual_unlock_fixed(raw_last);
+    }
+    saved_manual_word.clear();
+}

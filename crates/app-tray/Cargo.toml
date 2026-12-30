@@ -1,0 +1,22 @@
+[package]
+name = "app-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "akl-tray"
+path = "src/main.rs"
+
+[dependencies]
+core-types = { path = "../core-types" }
+layout = { path = "../layout" }
+guards = { path = "../guards" }
+detect = { path = "../detect" }
+engine = { path = "../engine" }
+platform-win = { path = "../platform-win" }
+crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+zeroize.workspace = true

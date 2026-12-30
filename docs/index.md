@@ -4,7 +4,7 @@
 
 **راهنمای وضعیت:** `current` (واقعیت همین لحظه) · `reference` (مرجع تحقیق) · `planned` (برنامه‌ی تصویب‌شده ولی پیاده‌سازی‌نشده)
 
-*(هر سند دقیقاً یک مسئولیت مشخص دارد تا هیچ همپوشانی یا پیچیدگی اضافه‌ای ایجاد نشود. فاز ۰ پیاده‌سازی شده است؛ فازهای ۱ تا ۳ هنوز `planned` هستند.)*
+*(هر سند دقیقاً یک مسئولیت مشخص دارد تا هیچ همپوشانی یا پیچیدگی اضافه‌ای ایجاد نشود. فاز ۰ و هسته‌ی فاز ۱ پیاده‌سازی شده‌اند؛ QA زنده‌ی ۸ اپلیکیشن فاز ۱ در انتظار اجرای دستی است و فازهای ۲ و ۳ هنوز `planned` هستند.)*
 
 | سند | وضعیت | چه زمانی بخوانیم | مسئولیت واحد |
 | --- | :---: | --- | --- |
@@ -17,9 +17,9 @@
 | [decisions.md](decisions.md) | `current` | قبل از تغییر تصمیمات کلیدی | ثبت ADR-001 تا ADR-009 همراه با زمینه، دلیل و پیامد |
 | [oss-research.md](oss-research.md) | `reference` | انتخاب اجزا، بررسی لایسنس و PRها | تشریح کدبه‌کد ۱۱ ریپو، ماتریس Best-of-Breed و فهرست موارد ردشده |
 | [Phase 0 plan](superpowers/plans/2026-12-29-phase-0-groundwork-and-offline-sandbox.md) | `completed` | مرجع اجرای فاز ۰ | ۷ تسک TDD برای راه‌اندازی workspace، دو لی‌آوت فارسی، گاردها، کورپوس/برخوردها و CLI آفلاین `akl` |
-| [Phase 1 plan](superpowers/plans/2026-12-30-phase-1-windows-core-and-safety.md) | `planned` | اجرای فاز ۱ (هسته‌ی امن ویندوز ۷★) | ۸ تسک TDD برای مکمل `MIT` اصطلاحات فنی، `engine`، `SeedTracker`، `platform-win`، `app-tray` و `docs/operations.md` |
+| [Phase 1 plan](superpowers/plans/2026-12-30-phase-1-windows-core-and-safety.md) | `completed` | مرجع اجرای فاز ۱ *(هسته پیاده‌سازی‌شده؛ QA زنده‌ی ۸ اپ در انتظار)* | ۸ تسک TDD برای مکمل `MIT` اصطلاحات فنی، `engine`، `SeedTracker`، `platform-win`، `app-tray` و `docs/operations.md` |
+| [operations.md](operations.md) | `current` | نصب، اجرا، عیب‌یابی و QA زنده‌ی ویندوز | اجرای `akl-tray.exe`، مسیر فایل‌های `CC BY-SA 4.0`/`MIT`، میانبرها، UIPI، SmartScreen، quirk اپ‌ها، نکته‌ی بنچمارک و چک‌لیست ۸ اپلیکیشن |
 
 ## اسناد شرطی (هنوز نیاز یا ساخته نشده)
 
 - **`docs/database.md`:** نیاز **نیست** (شرح در [architecture.md](architecture.md#۵-مرزهای-اعتماد-خطا-لایسنس-و-نبود-databasemd)).
-- **`docs/operations.md`:** در فاز ۱ هم‌زمان با باینری و hook ویندوز ساخته می‌شود.

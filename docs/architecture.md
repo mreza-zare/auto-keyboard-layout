@@ -1,6 +1,6 @@
 # Architecture & Roadmap
 
-- **Status:** `current` (هنوز هیچ crate یا کدی ساخته نشده؛ معماری و فازهای زیر وضعیت **approved / planned** دارند)
+- **Status:** `current` (فاز ۰ و هسته‌ی فاز ۱ پیاده‌سازی شده‌اند؛ QA زنده‌ی ۸ اپ فاز ۱ در انتظار، فازهای ۲ و ۳ وضعیت **approved / planned** دارند)
 - **Audience:** مهندسان و ایجنت‌های کدنویسی
 - **See also:** محصول و قواعد UX در [product.md](product.md) · تصمیمات ماندگار در [decisions.md](decisions.md) · گزینش اجزای اوپن‌سورس در [oss-research.md](oss-research.md)
 
@@ -8,14 +8,17 @@
 
 ## ۱. وضعیت فعلی مخزن
 
-**فاز ۰ (`core-types`, `layout`, `guards`, `detect`, `akl-cli`, `model/`, `data/`) پیاده‌سازی و تأیید شده است** (شاخه‌ی `feat/phase-0-groundwork`؛ هنوز هیچ hook ویندوز یا GUI وجود ندارد — فازهای ۱ تا ۳ `planned` هستند).
+**فاز ۰ (`core-types`, `layout`, `guards`, `detect`, `akl-cli`, `model/`, `data/`) و هسته‌ی فاز ۱ (`engine`, `platform-win`, `app-tray` / `akl-tray.exe`, مکمل `MIT` اصطلاحات فنی و `bip39_en.txt`) پیاده‌سازی و تأیید شده‌اند** (شاخه‌ی `feat/phase-1-windows-core`؛ QA زنده‌ی ۸ اپلیکیشن روی ویندوز در انتظار اجرای دستی است — فازهای ۲ و ۳ `planned` هستند).
 
-- **نتایج اندازه‌گیری‌شده‌ی فاز ۰:**
-  - واژه‌نامه‌ها (جدا تحت `CC BY-SA 4.0`، بدون `include_bytes!`): `en.fst` **46,693** ورودی · `fa.fst` **37,407** ورودی (`19,703` اصلاح عربی/کثیف، `11,792` ادغام تکراری، `801` حذف نویز)
+- **نتایج اندازه‌گیری‌شده‌ی فاز ۰ و ۱:**
+  - واژه‌نامه‌ها (جدا تحت `CC BY-SA 4.0`، بدون `include_bytes!`): `en.fst` **46,693** ورودی · `fa.fst` **37,407** ورودی (`19,703` اصلاح عربی/کثیف، `11,792` ادغام تکراری، `801` حذف نویز) + مکمل جداگانه‌ی `MIT OR Apache-2.0` (`data/en_tech_supplement.tsv`) برای اصطلاحات فنی (`api`, `github`, `sdk`, `cfg`, `svg`, ...) + `data/bip39_en.txt` (`MIT`، `2048` کلمه)
   - برخوردهای واقعی `EN × FA`: **`ISIRI 9147`: 370** (`342` بدون Shift، `44` مختص Standard) · **`Legacy`: 330** (`310` بدون Shift، `4` مختص Legacy)
-  - ارزیابی آفلاین: **`Golden: 54/54` · `Zero-FP: 84/84` · Rust tests `23/23` · Python tests `5/5`**
-  - بنچمارک (`akl bench --iters 200000`, `--release`): **`avg = 0.769 µs` · `p50 = 0.700 µs` · `p95 = 1.100 µs` · `p99 = 1.300 µs`** (سقف: `avg ≤ 6.5 µs`، `p99 ≤ 20.0 µs`)
-  - **محدودیت شناخته‌شده‌ی کورپوس `en_50k.txt` (پیش‌نیاز فاز ۱):** OpenSubtitles واژه‌های `api`، `github`، `sdk`، `cfg` و `svg` را ندارد؛ بنابراین بازیابی `FA→EN` برای `API`/`GitHub` در دیتای فعلی انجام نمی‌شود و `sdk`→`سین`، `cfg`→`زبل`، `svg`→`سرل` در `EN→FA` هنوز نیاز به یک مکمل جداگانه و کم‌حجم `MIT` برای اصطلاحات/اختصارات فنی (خارج از فایل‌های `CC BY-SA 4.0`) پیش از فعال‌سازی `AutoFix` خاموش در فاز ۱ دارند.
+  - ارزیابی آفلاین و تست‌ها (`--release`): **`Golden: 56/56` · `Zero-FP: 93/93` · Rust tests `70 passed, 1 ignored` (تست لایو `0x0429`) · Python tests `5/5`**
+  - بنچمارک (`--release`, `200,000` تکرار):
+    - **`KeyGate::evaluate` (تصمیم lock-free داخل `platform-win`، بدون سربار OS hook dispatch / `try_send` / `CallNextHookEx`):** `avg = 0.070 µs` · `p99 = 0.100 µs` (سقف: `avg` و `p99 ≤ 6.5 µs`)
+    - **`akl bench --iters 200000` (`Detector::detect_events` روی ترد کارگر، شامل decode + normalizer + guards + FST + tech supplement):** `avg = 1.702 µs` · `p50 = 1.600 µs` · `p95 = 2.700 µs` · `p99 = 3.100 µs` (سقف: `avg ≤ 6.5 µs`، `p99 ≤ 20.0 µs`)
+  - باینری Release: `target\release\akl-tray.exe` (`1,092,608` بایت ≈ `1.04 MiB`، صفر `include_bytes!`).
+  - جزئیات اجرا، نکات بنچمارک و چک‌لیست QA زنده‌ی ۸ اپلیکیشن در [operations.md](operations.md).
 
 ---
 
@@ -53,7 +56,7 @@
 ```mermaid
 flowchart TD
     K["Raw Keystroke Event\n(vk, scan, shift, hkl, ts)"] --> S0["Stage 0: KeyGate & Hook\n(<= 6.5 us hot path, Enter Guard)"]
-    S0 --> S1["Stage 1: Hard Safety & Context Shields\n(UIA IsPassword, Entropy >= 3.8, Code/URL, Terminal, Game)"]
+    S0 --> S1["Stage 1: Hard Safety & Context Shields\n(UIA IsPassword, H >= 3.5 & len*H >= 44, Code/URL, Terminal, Game)"]
     S1 -->|Blocked| PASS["Pass Through"]
     S1 -->|Safe| S2["Stage 2: Dual-Layout Decoder & FA Normalizer\n(GUITHREADINFO + ToUnicodeEx 0x4 + Shift Flag + ZWNJ)"]
     S2 --> S3["Stage 3: Single-Word Triage\n(FST + Zipf + Collision Check + 3-class CharGRU-LM)"]
@@ -68,7 +71,7 @@ flowchart TD
 | مرحله | عملکرد کلیدی | ترد / بودجه تاخیر |
 | --- | --- | --- |
 | **Stage 0: Hook & KeyGate** | pass-through فوری کلیدهای عادی، برچسب ۳گانه‌ی `dwExtraInfo` (`OWN_KEY` / `REPLAYED_KEY` / نادیده‌گرفتن تزریق خارجی و `VK_PACKET=0xE7`)، فیلتر `scan_code == 541` (`AltGr` fake `LCtrl`) و کلیدهای گیم‌پد (`0x07`, `0x88..8F`, `0xC3..DA`)، تشخیص `foreignBurst` (`≥2` در `≤15ms`)، قفل‌نشده `KeyClaims` با `token_seq` + `TTL=10s` برای `Enter Guard`. | **Hook thread: کل مسیر هم‌زمان ≤ `6.5 µs` (با کنترل `p99`)** |
-| **Stage 1: Hard Shields** | **`source_lang`-aware!** (بدون اجرای `camelCase`/`ALL-CAPS` روی `FA→EN` و تعویق آن روی `EN→FA` وقتی کلیدهای Shift کلمه‌ی فارسی معتبر می‌سازند مثل `می‌خوام`/`پروژه`/`قرآن`/`مسئله`!)؛ استثنای `password managers`/RDP/VM/`terminal`/`xterm-helper-textarea`/بازی (`SHQueryUserNotificationState` + `recentExe`)؛ `UIA IsPassword` **fail-closed** با ابطال روی `FocusChanged`/`Tab`/کلیک/`Enter`؛ سپر اسرار (`len*H` با `[u16;128]` + hex/UUID/Base32/prefix/3+ class/`len>24`) + `SeedTracker` (۴ کلمه BIP-39 روی خام + معادل)؛ URL/email/path/`0x`/version/domain؛ محافظت پس از سوییچ دستی (`SHORTCUT_SWITCH_WINDOW=700ms`). | **Hook/Fast path (بدون تخصیص heap، زیر `1.5 µs`)** |
+| **Stage 1: Hard Shields** | **`source_lang`-aware!** (بدون اجرای `camelCase`/`ALL-CAPS` روی `FA→EN` و تعویق آن روی `EN→FA` وقتی کلیدهای Shift کلمه‌ی فارسی معتبر می‌سازند مثل `می‌خوام`/`پروژه`/`قرآن`/`مسئله`!)؛ استثنای `password managers`/RDP/VM/`terminal`/`xterm-helper-textarea`/بازی (`SHQueryUserNotificationState` + `recentExe`)؛ `UIA IsPassword` **fail-closed** با ابطال روی `FocusChanged`/`Tab`/کلیک/`Enter`؛ سپر اسرار (`entropy_threshold_bits = 3.5` به‌همراه `len * H >= 44.0` روی `[u16;128]` + hex/UUID/Base32/prefix/3+ class/`len>24`) + `SeedTracker` (۴ کلمه BIP-39 روی خام + معادل)؛ URL/email/path/`0x`/version/domain؛ محافظت پس از سوییچ دستی (`SHORTCUT_SWITCH_WINDOW=700ms`). | **Hook/Fast path (بدون تخصیص heap، زیر `1.5 µs`)** |
 | **Stage 2: Decoder & Normalizer** | تبدیل `(text_en, text_fa)` روی `EN ⇄ آخرین HKL فعال فارسی` با `GUITHREADINFO.hwndFocus` + `ToUnicodeEx(..., 0x4, hkl)` (کش‌شده به ازای `HKL`)، `KeyCode`/`caps_lock`/`alt_gr`/`is_zwnj`، حفظ پرچم `Shift`، `ZeroizeOnDrop` روی `DecodedPair` و `lookup_fa_normalized` بدون تکرار نرمال‌سازی. | **Hook/Fast path (`< 2.5 µs` در کش گرم)** |
 | **Stage 3: Single-Word Triage** | جستجوی `FST`/`trie` ذخیره‌کننده‌ی `(count, max_freq)` روی نود + `Zipf×1000` + تشخیص دقیق برخورد + در فاز ۲ **`CharGRU-LM` سه‌کلاسه (`EN`/`FA`/`Finglish` pass-through)** + fallback بدون-ZWNJ در `fa.fst`. | **Worker thread: `< 200 µs`** |
 | **Stage 4: Context & Ambiguity** | مومنتوم عددصحیح `i16` (`[-50, +50]`) + `lookback`/`Sandwich`/`DualRatio` + `name_reading` (`[u8;48]`) + بافر معلق (۲ کلمه / ۲۴ کاراکتر) + **`ContextGRU-LM`** (`GruScratch`, `prefix_cache`, `score_candidate_deconfounded`) + **`layout_back` متقارن** (بدون `is_lowercase()`) + `EWMA` نامتقارن `base+delta`. | **Worker thread: `< 1 ms` (کل Stage 3+4 `< 1 ms`)** |
@@ -122,7 +125,7 @@ auto-keyboard-layout/
 | فاز | دامنه | معیار عبور (Exit Criteria) |
 | --- | --- | --- |
 | **فاز ۰ — زیرساخت و سندباکس آفلاین** *(برنامه‌ی دقیق آماده)* | workspace و لایسنس‌ها، `core-types`/`layout`/`guards`/`detect`/`akl-cli`، ممیزی لایسنس دیتا (`CC BY-SA 4.0`)، جدول کامل برخوردهای دو لی‌آوت، `vectors.json` / `golden_cases.json` / `zero_fp_corpus.json`. | صفر FP روی `zero_fp_corpus`، ۱۰۰٪ عبور بردارهای دو لی‌آوت، میانگین تاخیر `≤ 6.5 µs`، گزارش آماری برخوردها. |
-| **فاز ۱ — هسته‌ی امن ویندوز (۷★)** | `platform-win` + `app-tray` مینیمال + `UIA IsPassword` fail-closed + `pwhint` + `EM_REPLACESEL`/`SendInput` (با پروفایل Notepad و چک `SendInput`) + `ClipboardSnapshot` ایمن و میانبر دستی + Undo پشته‌ای ۸ کلمه + پاپ‌آپ ساده `Tab` (الگوی `CaretProbe`) + مکمل کم‌حجم `MIT` اصطلاحات/اختصارات فنی (`api`, `github`, `sdk`, `cfg`, `svg`) جدا از دیتای `CC BY-SA 4.0`؛ مرز فقط فاصله/کنترلی؛ **برخوردهای دقیق و کلمات ۲حرفی فعلاً `hard-skip` / `OfferTab`**. | `p99` و میانگین تصمیم hook `≤ 6.5 µs`، پوشش `sdk`/`cfg`/`svg` در `zero_fp_corpus.json` و بازیابی `API`/`GitHub`، تست واقعی بی‌نقص در Notepad ویندوز ۱۱، Chrome/Edge، Telegram Desktop، WhatsApp، Word، Obsidian، VS Code (با `xterm-helper-textarea`) و Windows Terminal. |
+| **فاز ۱ — هسته‌ی امن ویندوز (۷★)** *(هسته تکمیل‌شده؛ QA زنده‌ی ۸ اپ در انتظار)* | `platform-win` + `app-tray` (`akl-tray.exe`) + `UIA IsPassword` fail-closed + `pwhint` + `EM_REPLACESEL`/`SendInput` (با پروفایل Notepad و چک `SendInput`) + `ClipboardSnapshot` ایمن و میانبر دستی + Undo پشته‌ای ۸ کلمه + پاپ‌آپ ساده `Tab` (الگوی `CaretProbe`) + مکمل کم‌حجم `MIT` اصطلاحات/اختصارات فنی (`api`, `github`, `sdk`, `cfg`, `svg`) جدا از دیتای `CC BY-SA 4.0`؛ مرز فقط فاصله/کنترلی؛ **برخوردهای دقیق و کلمات ۲حرفی فعلاً `hard-skip` / `OfferTab`**. | `KeyGate::evaluate` `avg = 0.070 µs` / `p99 = 0.100 µs`، `akl bench` `avg = 1.702 µs` / `p99 = 3.100 µs`، `Golden 56/56`، `Zero-FP 93/93`، `akl-tray.exe` ساخته شد؛ تست دستی ۸ اپ در [operations.md](operations.md). |
 | **فاز ۲ — ابهام و کانتکست (۱۰★)** | `CharGRU-LM` سه‌کلاسه (`EN/FA/Finglish`) + `ContextGRU-LM` خالص Rust (`GruScratch`، `score_candidate_deconfounded`)، `trie` پیشوندی با `(count, max_freq)` روی نود، اصلاح پس‌رو (۲ کلمه / ۲۴ کاراکتر)، `re-eval origin`، `Enter Guard` دسکتاپ/وب با `SetWinEventHook` + `token_seq`، `layout_back` متقارن، شکستن زیرتوکن‌های `. - @ #` (`API-کلید`، `NumberFix`) و تشخیص میان‌کلمه. | استنتاج worker `< 1 ms`، جهش محسوس recall روی برخوردها با حفظ FP نزدیک به `0%` روی `zero_fp_corpus`، ممیزی لایسنس دیتای آموزش. |
 | **فاز ۳ — تطبیقی و آماده انتشار (۱۱★)** | کالیبراسیون خاموش `EWMA`، یادگیری خودکار «پاک‌کردن و دوباره‌زدن»، `settings-ui` ایزوله (Windows 11 RTL `Vazirmatn` + CRUD لیست استثناها + aim picker + فیلد تست)، غلط‌گیر تک‌حرفی اختیاری، بسته‌بندی و انتشار SHA-256 / WinGet / Scoop (+ امکان PR به پروژه‌های `MIT/Apache-2.0`). | بیلدهای قابل‌تکرار، تست end-to-end UX، مستندات `operations.md`. |
 
