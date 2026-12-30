@@ -82,7 +82,11 @@ pub fn simulate_typing(
 
     for (idx, ch) in raw_keys.chars().enumerate() {
         let now_ms = 1_000 + (idx as u64) * SIM_KEY_STEP_MS;
-        let (code, shift) = ascii_to_physical(ch);
+        let (code, shift) = if ch == '\x08' {
+            (KeyCode::Backspace, false)
+        } else {
+            ascii_to_physical(ch)
+        };
         let ev = KeyEvent {
             code,
             shift,
@@ -96,6 +100,9 @@ pub fn simulate_typing(
 
         // Record what the OS emits on screen under the current active keyboard layout.
         match ev.code {
+            KeyCode::Backspace => {
+                screen.pop();
+            }
             KeyCode::Space => screen.push(' '),
             KeyCode::Enter => screen.push('\n'),
             KeyCode::Tab => screen.push('\t'),

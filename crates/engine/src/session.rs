@@ -697,9 +697,11 @@ impl Drop for Phase1Engine {
 
 /// Returns `true` when `ev` is an unambiguous closing sentence/wrapper punctuation key
 /// that should trigger an immediate `AutoFix` check without waiting for `Space`:
-/// - `EN`: `?`, `!`, `)`
-/// - `FA`: `؟`, `!`, `)`, or closing `»` ONLY when the buffered token starts with opening `«`
-///   (so words like `Kubernetes` / `OK` starting with `Shift+K` never trigger prematurely).
+/// - `EN`: `?`, `!`, `)`, or closing `"` matching a leading `"`
+/// - `FA`: `؟`, `!`, `)` (`Shift+9`), closing `Shift+0` matching leading `Shift+9` (EN-style
+///   `(...)` typed while stuck on `FA`), closing `"` matching leading `"`, or closing `»` ONLY
+///   when the buffered token starts with opening `«` (so words like `Kubernetes` / `OK` starting
+///   with `Shift+K` never trigger prematurely).
 #[inline]
 fn is_immediate_closing_punct(
     ev: KeyEvent,
@@ -709,6 +711,13 @@ fn is_immediate_closing_punct(
 ) -> bool {
     if events.len() < 2 || ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
         return false;
+    }
+    let first = events[0];
+    if matches!((ev.code, ev.shift), (KeyCode::Char('\''), true))
+        && matches!((first.code, first.shift), (KeyCode::Char('\''), true))
+        && events.len() >= 3
+    {
+        return true;
     }
     match source_lang {
         Lang::En => matches!(
@@ -724,12 +733,17 @@ fn is_immediate_closing_punct(
             ) {
                 return true;
             }
+            if matches!((ev.code, ev.shift), (KeyCode::Char('0'), true))
+                && matches!((first.code, first.shift), (KeyCode::Char('9'), true))
+                && events.len() >= 3
+            {
+                return true;
+            }
             let is_close_guil = match fa_layout {
                 PersianLayoutKind::Standard => matches!((ev.code, ev.shift), (KeyCode::Char('k'), true)),
                 PersianLayoutKind::Legacy => matches!((ev.code, ev.shift), (KeyCode::Char('l'), true)),
             };
             if is_close_guil {
-                let first = events[0];
                 let starts_with_open_guil = match fa_layout {
                     PersianLayoutKind::Standard => {
                         matches!((first.code, first.shift), (KeyCode::Char('l'), true))

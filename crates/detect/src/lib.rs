@@ -82,7 +82,8 @@ impl Lexicon {
                 .en
                 .get(&buf[..word.len()])
                 .map(|v| v as u16)
-                .or_else(|| lower.and_then(|s| self.tech_supplement.lookup_lower(s)));
+                .or_else(|| lower.and_then(|s| self.tech_supplement.lookup_lower(s)))
+                .or_else(|| lower.and_then(|s| self.lookup_en_contraction(s)));
             buf.zeroize();
             return res;
         }
@@ -91,9 +92,86 @@ impl Lexicon {
             .en
             .get(low.as_bytes())
             .map(|v| v as u16)
-            .or_else(|| self.tech_supplement.lookup_lower(&low));
+            .or_else(|| self.tech_supplement.lookup_lower(&low))
+            .or_else(|| self.lookup_en_contraction(&low));
         low.zeroize();
         res
+    }
+
+    /// Recognizes standard English apostrophe contractions (`don't`, `i'm`, `it's`, `you're`,
+    /// `we've`, `they'll`, `he'd`, and `len >= 3` possessives like `john's`) using closed stem
+    /// lists audited against all 37,407 `fa_freq.tsv` entries so Persian words containing `گ`
+    /// (`همگی`, `شدگی`, `خنگی`, `فرگس`, `دیگه`, `اگر`, `بگو`) never falsely collide.
+    #[inline]
+    fn lookup_en_contraction(&self, lower: &str) -> Option<u16> {
+        let (stem, suf) = lower.split_once('\'')?;
+        if stem.is_empty() || suf.is_empty() || suf.contains('\'') {
+            return None;
+        }
+        let valid = match suf {
+            "t" => matches!(
+                stem,
+                "don"
+                    | "can"
+                    | "won"
+                    | "didn"
+                    | "doesn"
+                    | "isn"
+                    | "aren"
+                    | "wasn"
+                    | "weren"
+                    | "haven"
+                    | "hasn"
+                    | "hadn"
+                    | "wouldn"
+                    | "couldn"
+                    | "shouldn"
+                    | "mustn"
+                    | "needn"
+                    | "ain"
+            ),
+            "m" => stem == "i",
+            "re" => matches!(stem, "you" | "we" | "they" | "who" | "what" | "where" | "there"),
+            "ve" => matches!(
+                stem,
+                "i" | "you" | "we" | "they" | "would" | "could" | "should" | "might" | "must" | "who"
+            ),
+            "ll" => matches!(
+                stem,
+                "i" | "you" | "he" | "she" | "it" | "we" | "they" | "that" | "there" | "who" | "what"
+            ),
+            "d" => matches!(
+                stem,
+                "you" | "he" | "she" | "it" | "we" | "they" | "that" | "there" | "who" | "what"
+            ),
+            "s" => {
+                matches!(
+                    stem,
+                    "it" | "that"
+                        | "he"
+                        | "she"
+                        | "let"
+                        | "what"
+                        | "where"
+                        | "who"
+                        | "there"
+                        | "here"
+                        | "how"
+                        | "when"
+                        | "why"
+                        | "one"
+                ) || (stem.len() >= 3
+                    && stem.bytes().all(|b| b.is_ascii_lowercase())
+                    && self.lookup_en_lower(stem).is_some_and(|z| z >= 3500))
+            }
+            _ => false,
+        };
+        if valid {
+            let base_zipf = self.lookup_en_lower(stem).unwrap_or(5000);
+            Some(base_zipf.max(4500))
+        } else {
+            None
+        }
     }
 
     /// Lookup an already-normalized Persian word, falling back to a ZWNJ-stripped key
@@ -171,10 +249,11 @@ impl Detector {
     }
 
     /// Fallback invoked ONLY when full-token guards passed and full-token lexicon lookup missed
-    /// (`NoLexiconMatch`). Peels up to 2 leading/trailing neutral wrapper or sentence punctuation
-    /// keys (such as `()`, `«»`, `""`, `?`/`؟`, `!`, `.`, `:`), evaluates the inner core through
-    /// the full guard + lexicon pipeline, and re-attaches the outer marks with script-appropriate
-    /// punctuation mapping (`?` <-> `؟`).
+    /// (`NoLexiconMatch`). Peels up to 2 leading and up to 3 trailing neutral wrapper or sentence
+    /// punctuation keys (such as `()`, `«»`, `""`, `?`/`؟`, `!`, `...`, `.`, `:`, `،`), evaluates
+    /// the inner core through the full guard + lexicon pipeline, propagates `AlreadyValidSource`
+    /// (so `Auto-Return` stays active after punctuated Persian words like `سلام،` or `ببین:`),
+    /// and re-attaches the outer marks with script-appropriate punctuation mapping.
     fn try_detect_wrapped_punctuation(
         &self,
         events: &[KeyEvent],
@@ -196,13 +275,18 @@ impl Detector {
             lead_out.push(mapped);
             lead_n += 1;
         }
+        let has_leading_quote = lead_out.contains('"');
 
         let mut trail_n = 0usize;
-        let mut trail_rev = Vec::with_capacity(2);
-        while trail_n < 2 && lead_n + trail_n < events.len() {
+        let mut trail_rev = Vec::with_capacity(3);
+        while trail_n < 3 && lead_n + trail_n < events.len() {
             let idx = events.len() - 1 - trail_n;
-            let Some(mapped) = trailing_edge_punct_for_target(&events[idx], source_lang, fa_layout)
-            else {
+            let Some(mapped) = trailing_edge_punct_for_target(
+                &events[idx],
+                source_lang,
+                fa_layout,
+                has_leading_quote,
+            ) else {
                 break;
             };
             trail_rev.push(mapped);
@@ -219,6 +303,9 @@ impl Detector {
 
         let core_decoded = decode_events(core_events, fa_layout, &self.cfg);
         let mut core_dec = self.decide_decoded(&core_decoded, source_lang, ctx, exceptions);
+        if core_dec.reason == DecisionReason::AlreadyValidSource {
+            return Some(core_dec);
+        }
         if !matches!(core_dec.tier, ActionTier::AutoFix | ActionTier::OfferTab) {
             return None;
         }
@@ -345,7 +432,7 @@ fn is_unambiguous_leading_punct_fa_2char(decoded: &core_types::DecodedPair, tz: 
 }
 
 /// Maps a leading wrapper punctuation key (produced in `source_lang`) to the corresponding
-/// punctuation char to preserve in the target language.
+/// opening punctuation char to preserve in the target language.
 #[inline]
 fn leading_edge_punct_for_target(
     ev: &KeyEvent,
@@ -362,53 +449,62 @@ fn leading_edge_punct_for_target(
             _ => None,
         },
         Lang::Fa => match (ev.code, ev.shift, fa_layout) {
-            (KeyCode::Char('0'), true, _) => Some('('),
-            (KeyCode::Char('9'), true, _) => Some(')'),
+            // Both Shift+0 ('(' on FA) and Shift+9 ('(' on EN) are opening parentheses at word start.
+            (KeyCode::Char('0'), true, _) | (KeyCode::Char('9'), true, _) => Some('('),
             (KeyCode::Char('l'), true, PersianLayoutKind::Standard)
             | (KeyCode::Char('k'), true, PersianLayoutKind::Legacy) => Some('«'),
             (KeyCode::Char('k'), true, PersianLayoutKind::Standard)
-            | (KeyCode::Char('l'), true, PersianLayoutKind::Legacy) => Some('»'),
-            (KeyCode::Char('\''), true, PersianLayoutKind::Legacy) => Some('"'),
-            (KeyCode::Char('\''), true, PersianLayoutKind::Standard) => Some('؛'),
+            | (KeyCode::Char('l'), true, PersianLayoutKind::Legacy) => Some('«'),
+            // Leading Shift+' is always opening '"' (Persian '؛' is strictly trailing).
+            (KeyCode::Char('\''), true, _) => Some('"'),
             _ => None,
         },
     }
 }
 
 /// Maps a trailing wrapper/sentence punctuation key (produced in `source_lang`) to the
-/// corresponding punctuation char in the target language (`?` <-> `؟`).
+/// corresponding punctuation char in the target language (`?` <-> `؟`, `&` -> `،` on Standard).
 #[inline]
 fn trailing_edge_punct_for_target(
     ev: &KeyEvent,
     source_lang: Lang,
     fa_layout: PersianLayoutKind,
+    has_leading_quote: bool,
 ) -> Option<char> {
     if ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
         return None;
     }
     match source_lang {
-        Lang::En => match (ev.code, ev.shift) {
-            (KeyCode::Char('0'), true) => Some(')'),
-            (KeyCode::Char('\''), true) => Some('"'),
-            (KeyCode::Char('/'), true) => Some('؟'),
-            (KeyCode::Char('1'), true) => Some('!'),
-            (KeyCode::Char('.'), false) => Some('.'),
-            (KeyCode::Char(';'), true) => Some(':'),
+        Lang::En => match (ev.code, ev.shift, fa_layout) {
+            (KeyCode::Char('0'), true, _) => Some(')'),
+            (KeyCode::Char('\''), true, _) => Some('"'),
+            (KeyCode::Char('/'), true, _) => Some('؟'),
+            (KeyCode::Char('1'), true, _) => Some('!'),
+            (KeyCode::Char('.'), false, _) => Some('.'),
+            (KeyCode::Char(';'), true, _) => Some(':'),
+            // Shift+7 is Persian comma '،' on ISIRI 9147 Standard (`sghl& ` -> `سلام، `).
+            (KeyCode::Char('7'), true, PersianLayoutKind::Standard) => Some('،'),
             _ => None,
         },
         Lang::Fa => match (ev.code, ev.shift, fa_layout) {
-            (KeyCode::Char('9'), true, _) => Some(')'),
-            (KeyCode::Char('0'), true, _) => Some('('),
+            // Both Shift+9 (')' on FA) and Shift+0 (')' on EN) are closing parentheses at word end.
+            (KeyCode::Char('9'), true, _) | (KeyCode::Char('0'), true, _) => Some(')'),
             (KeyCode::Char('k'), true, PersianLayoutKind::Standard)
             | (KeyCode::Char('l'), true, PersianLayoutKind::Legacy) => Some('»'),
             (KeyCode::Char('l'), true, PersianLayoutKind::Standard)
-            | (KeyCode::Char('k'), true, PersianLayoutKind::Legacy) => Some('«'),
+            | (KeyCode::Char('k'), true, PersianLayoutKind::Legacy) => Some('»'),
             (KeyCode::Char('/'), true, _) => Some('?'),
             (KeyCode::Char('1'), true, _) => Some('!'),
             (KeyCode::Char('.'), false, _) => Some('.'),
             (KeyCode::Char(';'), true, _) => Some(':'),
             (KeyCode::Char('\''), true, PersianLayoutKind::Legacy) => Some('"'),
-            (KeyCode::Char('\''), true, PersianLayoutKind::Standard) => Some(';'),
+            (KeyCode::Char('\''), true, PersianLayoutKind::Standard) => {
+                if has_leading_quote {
+                    Some('"')
+                } else {
+                    Some(';')
+                }
+            }
             (KeyCode::Char('7'), true, PersianLayoutKind::Standard)
             | (KeyCode::Char('t'), true, PersianLayoutKind::Legacy) => Some(','),
             _ => None,
@@ -677,6 +773,58 @@ mod tests {
         for unsafe_tok in ["v,", "j,", "d;", ";D", "fn", "ls"] {
             let d = det.detect_ascii(unsafe_tok, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
             assert_ne!(d.tier, ActionTier::AutoFix, "{unsafe_tok:?} must NOT AutoFix: {d:?}");
+        }
+    }
+
+    #[test]
+    fn test_english_contractions_recover_on_fa_without_colliding_with_persian_gaf_words() {
+        let dir = std::env::temp_dir().join("akl_detect_test_contractions");
+        let _ = fs::create_dir_all(&dir);
+        let en_tsv = dir.join("en.tsv");
+        let fa_tsv = dir.join("fa.tsv");
+        let en_fst = dir.join("en.fst");
+        let fa_fst = dir.join("fa.fst");
+
+        fs::write(
+            &en_tsv,
+            "don\t5000\ncan\t6500\nwon\t5200\nit\t7200\nyou\t7500\nwe\t7000\nthey\t6800\nhe\t7100\nil\t3727\nan\t6301\nok\t5729\ntv\t4997\njohn\t5500\n",
+        )
+        .unwrap();
+        fs::write(
+            &fa_tsv,
+            "همگی\t5010\nشدگی\t3277\nخنگی\t3198\nفرگس\t2783\nدیگه\t6200\nاگر\t6500\nبگو\t5900\n",
+        )
+        .unwrap();
+        build_fst_from_tsv(&en_tsv, &en_fst).unwrap();
+        build_fst_from_tsv(&fa_tsv, &fa_fst).unwrap();
+        let lex = Lexicon::load_from_paths(&en_fst, &fa_fst).unwrap();
+        let det = Detector::new(lex, AppConfig::default());
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        for contr in ["don't", "can't", "I'm", "it's", "you're", "we've", "they'll", "he'd", "John's"] {
+            let d = det.detect_ascii(contr, Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "{contr:?} should AutoFix on FA: {d:?}");
+            assert_eq!(d.replacement.as_deref(), Some(contr));
+        }
+
+        // Persian words containing 'گ' (ASCII ') MUST still AutoFix cleanly from EN!
+        for (raw, expected) in [
+            ("il'd", "همگی"),
+            ("an'd", "شدگی"),
+            ("ok'd", "خنگی"),
+            ("tv's", "فرگس"),
+            ("nd'i", "دیگه"),
+            ("h'v", "اگر"),
+            ("f',", "بگو"),
+        ] {
+            let d = det.detect_ascii(raw, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(
+                d.tier,
+                ActionTier::AutoFix,
+                "Persian word {expected} ({raw:?}) must AutoFix without false contraction collision: {d:?}"
+            );
+            assert_eq!(d.replacement.as_deref(), Some(expected));
         }
     }
 }

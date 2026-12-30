@@ -76,7 +76,7 @@ enum Command {
         #[arg(long)]
         tech_supplement: Option<PathBuf>,
     },
-    /// Evaluate golden cases, zero-false-positive corpus, and user-reported bug regressions.
+    /// Evaluate golden cases, zero-false-positive corpus, user bug regressions, and typing scenarios.
     Eval {
         #[arg(long, default_value = "data/golden_cases.json")]
         golden: PathBuf,
@@ -84,6 +84,8 @@ enum Command {
         zero_fp: PathBuf,
         #[arg(long, default_value = "data/user_bug_regressions.json")]
         regressions: PathBuf,
+        #[arg(long, default_value = "data/typing_scenarios.json")]
+        scenarios: PathBuf,
         #[arg(long, default_value = "data/en.fst")]
         en_fst: PathBuf,
         #[arg(long, default_value = "data/fa.fst")]
@@ -159,6 +161,27 @@ struct UserRegressionCase {
     raw_keys: String,
     expected_screen: String,
     max_extra_keys: usize,
+}
+
+#[derive(Deserialize)]
+struct TypingScenarioFile {
+    scenarios: Vec<TypingScenarioCase>,
+}
+
+#[derive(Deserialize)]
+struct TypingScenarioCase {
+    id: String,
+    category: String,
+    status: String,
+    app_profile: String,
+    title: String,
+    start_lang: String,
+    layout: String,
+    raw_keys: String,
+    expected_screen: String,
+    max_extra_keys: usize,
+    #[serde(default)]
+    max_auto_fixes: Option<usize>,
 }
 
 fn parse_lang(s: &str) -> Result<Lang, String> {
@@ -273,7 +296,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Eval { golden, zero_fp, regressions, en_fst, fa_fst, tech_supplement } => {
+        Command::Eval { golden, zero_fp, regressions, scenarios, en_fst, fa_fst, tech_supplement } => {
             let det = load_detector(&en_fst, &fa_fst, tech_supplement.as_deref())?;
             let ex = ExceptionStore::new();
             let ctx = GuardContext::default();
@@ -284,6 +307,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .map_err(|e| e.to_string())?;
             let rf: UserRegressionFile =
                 serde_json::from_str(&fs::read_to_string(&regressions).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let sf: TypingScenarioFile =
+                serde_json::from_str(&fs::read_to_string(&scenarios).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
 
             let mut golden_fail = 0usize;
@@ -353,8 +379,48 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
 
+            let mut scen_active_total = 0usize;
+            let mut scen_planned_total = 0usize;
+            let mut scen_fail = 0usize;
+            for s in &sf.scenarios {
+                let start_lang = parse_lang(&s.start_lang)?;
+                let fa_layout = parse_layout(&s.layout)?;
+                let app = app_profile_from_name(&s.app_profile)?;
+                match s.status.as_str() {
+                    "active" => {
+                        scen_active_total += 1;
+                        let res = simulate_typing(&s.raw_keys, start_lang, fa_layout, &app, &det, &ex);
+                        total_extra_keys += res.extra_keys_used;
+                        let exceeded_af = s.max_auto_fixes.is_some_and(|m| res.auto_fixes > m);
+                        if res.span_underflow
+                            || res.screen != s.expected_screen
+                            || res.extra_keys_used > s.max_extra_keys
+                            || exceeded_af
+                        {
+                            scen_fail += 1;
+                            eprintln!(
+                                "SCENARIO FAIL [{}][{}] {}: expected={:?} got={:?} extra_keys={} (max {}) auto_fixes={} underflow={}",
+                                s.id,
+                                s.category,
+                                s.title,
+                                s.expected_screen,
+                                res.screen,
+                                res.extra_keys_used,
+                                s.max_extra_keys,
+                                res.auto_fixes,
+                                res.span_underflow
+                            );
+                        }
+                    }
+                    "planned_phase_2" => {
+                        scen_planned_total += 1;
+                    }
+                    other => return Err(format!("{}: unknown scenario status: {other}", s.id)),
+                }
+            }
+
             println!(
-                "Golden: {}/{} passed | Zero-FP: {}/{} clean | User-Regressions: {}/{} fixed ({} planned) | Extra-Keys: {}",
+                "Golden: {}/{} passed | Zero-FP: {}/{} clean | User-Regressions: {}/{} fixed ({} planned) | Scenarios: {}/{} active ({} planned) | Extra-Keys: {}",
                 gf.cases.len() - golden_fail,
                 gf.cases.len(),
                 zf.cases.len() - fp_fail,
@@ -362,9 +428,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 reg_fixed_total - reg_fail,
                 reg_fixed_total,
                 reg_planned_total,
+                scen_active_total - scen_fail,
+                scen_active_total,
+                scen_planned_total,
                 total_extra_keys
             );
-            Ok(if golden_fail == 0 && fp_fail == 0 && reg_fail == 0 {
+            Ok(if golden_fail == 0 && fp_fail == 0 && reg_fail == 0 && scen_fail == 0 {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -483,6 +552,7 @@ mod tests {
                 golden: data_dir.join("golden_cases.json"),
                 zero_fp: data_dir.join("zero_fp_corpus.json"),
                 regressions: data_dir.join("user_bug_regressions.json"),
+                scenarios: data_dir.join("typing_scenarios.json"),
                 en_fst: data_dir.join("en.fst"),
                 fa_fst: data_dir.join("fa.fst"),
                 tech_supplement: Some(missing_supp),
