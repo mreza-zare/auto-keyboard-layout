@@ -124,6 +124,66 @@
       "max_extra_keys": 0
     },
     {
+      "id": "SCEN-FA-011",
+      "category": "persian_sentences",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Persian ZWNJ compounds (متن‌باز, ثبت‌نام, پروژه‌ها) recover from EN start",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "ljkBfhc efjBkhl mv,CiBih ",
+      "expected_screen": "متن\u200cباز ثبت\u200cنام پروژه\u200cها ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-FA-012",
+      "category": "persian_sentences",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Modern Persian tech/chat words and plural/possessive suffixes from EN start",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "mgjtvl hd[kjBih hsghdnih tdnf; rvhvnhnihj,k ",
+      "expected_screen": "پلتفرم ایجنت\u200cها اسلایدها فیدبک قراردادهاتون ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-FA-013",
+      "category": "persian_sentences",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Slash-joined Persian alternatives (نظرت/تصمیمت) recover from EN start",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "kzvj/jwldlj mv,Ci/thdg ",
+      "expected_screen": "نظرت/تصمیمت پروژه/فایل ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-FA-014",
+      "category": "persian_sentences",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Persian hashtag (#بورس) recovers from EN start",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "#f,vs ",
+      "expected_screen": "#بورس ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-FA-015",
+      "category": "persian_sentences",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Colloquial Persian chat sentence with double-dot (..) ending from EN start",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "vtji.. kld;ki.. ",
+      "expected_screen": "رفته.. نمیکنه.. ",
+      "max_extra_keys": 0
+    },
+    {
       "id": "SCEN-EN-001",
       "category": "english_sentences",
       "status": "active",
@@ -277,6 +337,54 @@
       "layout": "standard",
       "raw_keys": "v,d vercel d; webhook fh oauth shojl ",
       "expected_screen": "روی vercel یک webhook با oauth ساختم ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-CS-009",
+      "category": "bilingual_code_switching",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Parenthesized hyphenated English compounds (Multi-Agent) & (Self-host) mid-Persian",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "lndvdj )Multi-Agent( v,d sv,v )Self-host( h[vh ldai ",
+      "expected_screen": "مدیریت (Multi-Agent) روی سرور (Self-host) اجرا میشه ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-CS-010",
+      "category": "bilingual_code_switching",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Acronyms (NDA, PDF, API) embedded inside Persian sentence keep FA via Auto-Return",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "fvhd d; NDA dh PDF thdg API nhvdl ",
+      "expected_screen": "برای یک NDA یا PDF فایل API داریم ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-CS-011",
+      "category": "bilingual_code_switching",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Embedded English verb ('waste') inside colloquial Persian sentence",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": ",rj j,[i v, waste ld;kk ",
+      "expected_screen": "وقت توجه رو waste میکنن ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-CS-012",
+      "category": "bilingual_code_switching",
+      "status": "active",
+      "app_profile": "standard",
+      "title": "Slash-joined English pair (input/output) typed while stuck on FA",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "input/output ",
+      "expected_screen": "input/output ",
       "max_extra_keys": 0
     },
     {
@@ -461,6 +569,19 @@
       "layout": "standard",
       "raw_keys": "sghl deadline ",
       "expected_screen": "sghl deadline ",
+      "max_extra_keys": 0,
+      "max_auto_fixes": 0
+    },
+    {
+      "id": "SCEN-SAFE-006",
+      "category": "zero_fp_safety",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Bare domain with path, @handle, #define/#123, emoticons :), and numeric ranges stay untouched",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "example.com/sign @sample_channel #define #123 :) :( 13-14 ",
+      "expected_screen": "example.com/sign @sample_channel #define #123 :) :( 13-14 ",
       "max_extra_keys": 0,
       "max_auto_fixes": 0
     },

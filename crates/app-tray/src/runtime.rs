@@ -3,7 +3,7 @@ use crate::popup::PopupAnchorRect;
 use core::ffi::c_void;
 use core_types::{Lang, PersianLayoutKind, Phase1Config};
 use crossbeam_channel::{bounded, select, Receiver, Sender};
-use detect::{Detector, Lexicon};
+use detect::{Detector, Lexicon, TechSupplement};
 use engine::{AppKind, AppProfile, EngineAction, Phase1Engine};
 use guards::{ExceptionStore, GuardContext, SeedTracker};
 use layout::decode_events;
@@ -164,7 +164,16 @@ impl RuntimeHandle {
 
         let tech_opt = paths.tech_supplement.is_file().then_some(paths.tech_supplement.as_path());
         let lexicon = match Lexicon::load_with_supplement(&paths.en_fst, &paths.fa_fst, tech_opt) {
-            Ok(lex) => lex,
+            Ok(lex) => {
+                if paths.fa_supplement.is_file() {
+                    match TechSupplement::load_from_tsv(&paths.fa_supplement) {
+                        Ok(fa_supp) => lex.with_fa_supplement(fa_supp),
+                        Err(_) => lex,
+                    }
+                } else {
+                    lex
+                }
+            }
             Err(err) => {
                 return Self {
                     status: RuntimeStatus {

@@ -85,6 +85,11 @@ pub fn classify_format_shield(decoded: &DecodedPair, source_lang: Lang) -> Optio
     if en.contains("://") || en.starts_with("www.") {
         return Some(ShieldReason::Url);
     }
+    if let Some((host, path)) = en.split_once('/') {
+        if !path.is_empty() && is_bare_domain_or_file(host) {
+            return Some(ShieldReason::Url);
+        }
+    }
     if en.contains('@') && en.contains('.') {
         return Some(ShieldReason::Email);
     }

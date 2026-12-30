@@ -22,7 +22,7 @@ pub struct GuardContext {
 pub fn check_hard_guards(
     decoded: &DecodedPair,
     source_lang: Lang,
-    fa_lexicon_known: bool,
+    target_lexicon_known: bool,
     ctx: &GuardContext,
     exceptions: &ExceptionStore,
     cfg: &AppConfig,
@@ -45,7 +45,8 @@ pub fn check_hard_guards(
         return Some(ShieldReason::UserException);
     }
     // Order: structural formats (Url/Email/Path/etc.) -> unconditional secret formats
-    // -> statistical entropy (skipped for real EN->FA Shift/comma words like می‌خواهم / ldBo,hil!)
+    // -> statistical entropy (skipped for verified target-language lexicon words such as
+    // EN->FA `می‌خواهم` (`ldBo,hil`) and FA->EN `Multi-Agent`/`Self-host`/`Wouldn't`)
     // -> source-aware casing shields (deferred when FA lexicon matches).
     if let Some(reason) = classify_format_shield(decoded, source_lang) {
         return Some(reason);
@@ -53,12 +54,12 @@ pub fn check_hard_guards(
     if is_hard_secret_format(&decoded.en) {
         return Some(ShieldReason::HighEntropy);
     }
-    if !(source_lang == Lang::En && fa_lexicon_known)
+    if !target_lexicon_known
         && is_high_entropy_secret(&decoded.en, cfg.entropy_threshold_bits)
     {
         return Some(ShieldReason::HighEntropy);
     }
-    classify_casing_shield(decoded, source_lang, fa_lexicon_known)
+    classify_casing_shield(decoded, source_lang, target_lexicon_known)
 }
 
 #[cfg(test)]
@@ -149,6 +150,10 @@ mod tests {
 
         assert_eq!(
             check_hard_guards(&dec("https://example.com", PersianLayoutKind::Standard), Lang::En, false, &ctx, &ex, &cfg),
+            Some(ShieldReason::Url)
+        );
+        assert_eq!(
+            check_hard_guards(&dec("example.com/sign", PersianLayoutKind::Standard), Lang::En, false, &ctx, &ex, &cfg),
             Some(ShieldReason::Url)
         );
         assert_eq!(

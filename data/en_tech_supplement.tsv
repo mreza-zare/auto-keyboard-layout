@@ -61,6 +61,7 @@ microservice	3300
 middleware	3400
 mongodb	3400
 monorepo	3300
+nda	3400
 netlify	3400
 nextjs	3400
 nginx	3400
@@ -124,6 +125,7 @@ wasm	3300
 webhook	3400
 webpack	3400
 websocket	3400
+webui	3400
 winget	3300
 workflow	3600
 wsl	3400

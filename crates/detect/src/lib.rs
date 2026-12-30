@@ -12,19 +12,21 @@ use std::path::Path;
 
 use core_types::{
     ActionTier, AppConfig, Decision, DecisionReason, KeyCode, KeyEvent, Lang, PersianLayoutKind,
+    ShieldReason,
 };
 use fst::Map;
-use guards::{check_hard_guards, ExceptionStore, GuardContext};
+use guards::{check_hard_guards, is_hard_secret_format, ExceptionStore, GuardContext};
 use layout::keymaps::ascii_to_physical;
 use layout::{decode_events, strip_zwnj};
 use zeroize::Zeroize;
 
 /// External FST-backed EN and FA lexicons loaded from disk (never `include_bytes!`).
-/// An optional permissive `TechSupplement` serves strictly as fallback when `en.fst` misses.
+/// Optional permissive `TechSupplement`s serve strictly as fallbacks when primary FSTs miss.
 pub struct Lexicon {
     en: Map<Vec<u8>>,
     fa: Map<Vec<u8>>,
     tech_supplement: TechSupplement,
+    fa_supplement: TechSupplement,
 }
 
 impl Lexicon {
@@ -37,11 +39,17 @@ impl Lexicon {
             en,
             fa,
             tech_supplement: TechSupplement::empty(),
+            fa_supplement: TechSupplement::empty(),
         })
     }
 
     pub fn with_tech_supplement(mut self, supplement: TechSupplement) -> Self {
         self.tech_supplement = supplement;
+        self
+    }
+
+    pub fn with_fa_supplement(mut self, supplement: TechSupplement) -> Self {
+        self.fa_supplement = supplement;
         self
     }
 
@@ -83,7 +91,8 @@ impl Lexicon {
                 .get(&buf[..word.len()])
                 .map(|v| v as u16)
                 .or_else(|| lower.and_then(|s| self.tech_supplement.lookup_lower(s)))
-                .or_else(|| lower.and_then(|s| self.lookup_en_contraction(s)));
+                .or_else(|| lower.and_then(|s| self.lookup_en_contraction(s)))
+                .or_else(|| lower.and_then(|s| self.lookup_en_hyphenated(s)));
             buf.zeroize();
             return res;
         }
@@ -93,9 +102,33 @@ impl Lexicon {
             .get(low.as_bytes())
             .map(|v| v as u16)
             .or_else(|| self.tech_supplement.lookup_lower(&low))
-            .or_else(|| self.lookup_en_contraction(&low));
+            .or_else(|| self.lookup_en_contraction(&low))
+            .or_else(|| self.lookup_en_hyphenated(&low));
         low.zeroize();
         res
+    }
+
+    /// Recognizes 2- or 3-part hyphenated English compounds (`multi-agent`, `self-host`,
+    /// `open-source`, `real-time`, `end-to-end`) when every part is an ASCII alphabetic word
+    /// of length `>= 2` present in `en.fst` or `tech_supplement`.
+    #[inline]
+    fn lookup_en_hyphenated(&self, lower: &str) -> Option<u16> {
+        if !lower.contains('-') {
+            return None;
+        }
+        let mut count = 0usize;
+        let mut min_zipf = u16::MAX;
+        for part in lower.split('-') {
+            count += 1;
+            if count > 3 || part.len() < 2 || !part.bytes().all(|b| b.is_ascii_lowercase()) {
+                return None;
+            }
+            let z = self.lookup_en_lower(part)?;
+            if z < min_zipf {
+                min_zipf = z;
+            }
+        }
+        (count >= 2).then_some(min_zipf)
     }
 
     /// Recognizes standard English apostrophe contractions (`don't`, `i'm`, `it's`, `you're`,
@@ -174,19 +207,110 @@ impl Lexicon {
         }
     }
 
-    /// Lookup an already-normalized Persian word, falling back to a ZWNJ-stripped key
-    /// when `U+200C` is present (handles subtitle corpora such as OpenSubtitles `fa_50k.txt`).
+    #[inline]
+    fn lookup_fa_exact(&self, word: &str) -> Option<u16> {
+        self.fa
+            .get(word.as_bytes())
+            .map(|v| v as u16)
+            .or_else(|| self.fa_supplement.lookup_lower(word))
+    }
+
+    /// Lookup an already-normalized Persian word:
+    /// 1. Exact lookup (`fa.fst` -> `fa_supplement`),
+    /// 2. ZWNJ-stripped fallback (for subtitle corpora such as OpenSubtitles `fa_50k.txt`),
+    /// 3. ZWNJ compound split (2-3 parts, e.g. `متن‌باز`, `ثبت‌نام`, `پروژه‌ها`, `دیدگاه‌هاتون`),
+    /// 4. Audited Persian plural/possessive suffix fallback (`اسلایدها`, `قراردادهاتون`, `اکانتتون`).
     #[inline]
     pub fn lookup_fa_normalized(&self, norm_word: &str) -> Option<u16> {
-        if let Some(v) = self.fa.get(norm_word.as_bytes()) {
-            return Some(v as u16);
+        if let Some(v) = self.lookup_fa_exact(norm_word) {
+            return Some(v);
         }
         if norm_word.contains('\u{200c}') {
             let stripped = strip_zwnj(norm_word);
-            return self.fa.get(stripped.as_bytes()).map(|v| v as u16);
+            if let Some(v) = self.lookup_fa_exact(&stripped) {
+                return Some(v);
+            }
+            if let Some(v) = self.lookup_fa_zwnj_compound(norm_word) {
+                return Some(v);
+            }
+        }
+        self.lookup_fa_suffixed(norm_word)
+    }
+
+    fn lookup_fa_zwnj_compound(&self, norm_word: &str) -> Option<u16> {
+        let mut parts = 0usize;
+        let mut has_real_stem = false;
+        let mut min_zipf = u16::MAX;
+        for part in norm_word.split('\u{200c}') {
+            parts += 1;
+            if parts > 3 || part.is_empty() {
+                return None;
+            }
+            if let Some(z) = self.lookup_fa_exact(part) {
+                if part.chars().count() >= 2 {
+                    has_real_stem = true;
+                }
+                if z < min_zipf {
+                    min_zipf = z;
+                }
+            } else if is_persian_zwnj_affix(part) {
+                if 4000 < min_zipf {
+                    min_zipf = 4000;
+                }
+            } else {
+                return None;
+            }
+        }
+        (parts >= 2 && has_real_stem).then_some(min_zipf)
+    }
+
+    fn lookup_fa_suffixed(&self, norm_word: &str) -> Option<u16> {
+        const SUFFIXES: [&str; 12] = [
+            "هایی", "هاتون", "هاشون", "هامون", "های", "هاش", "هام", "هات", "ها", "تون", "شون",
+            "مون",
+        ];
+        for suf in SUFFIXES {
+            if let Some(stem_raw) = norm_word.strip_suffix(suf) {
+                let stem = stem_raw.trim_end_matches('\u{200c}');
+                if stem.chars().count() >= 3 {
+                    if let Some(z) = self.lookup_fa_exact(stem) {
+                        return Some(z.min(4500));
+                    }
+                }
+            }
         }
         None
     }
+}
+
+#[inline]
+fn is_persian_zwnj_affix(part: &str) -> bool {
+    matches!(
+        part,
+        "می" | "نمی"
+            | "ها"
+            | "های"
+            | "هایی"
+            | "هاتون"
+            | "هاشون"
+            | "هامون"
+            | "هاش"
+            | "هام"
+            | "هات"
+            | "تر"
+            | "ترین"
+            | "ام"
+            | "ات"
+            | "اش"
+            | "ای"
+            | "ایم"
+            | "اید"
+            | "اند"
+            | "ش"
+            | "ت"
+            | "م"
+            | "و"
+    )
 }
 
 pub struct Detector {
@@ -213,14 +337,100 @@ impl Detector {
     ) -> Decision {
         let decoded = decode_events(events, fa_layout, &self.cfg);
         let full = self.decide_decoded(&decoded, source_lang, ctx, exceptions);
-        if full.reason == DecisionReason::NoLexiconMatch {
+        let allow_wrapped_retry = full.reason == DecisionReason::NoLexiconMatch
+            || (full.reason == DecisionReason::Guard(ShieldReason::HighEntropy)
+                && !is_hard_secret_format(&decoded.en));
+        if allow_wrapped_retry {
             if let Some(wrapped) =
                 self.try_detect_wrapped_punctuation(events, source_lang, fa_layout, ctx, exceptions)
             {
                 return wrapped;
             }
         }
+        if full.reason == DecisionReason::NoLexiconMatch {
+            if let Some(slashed) =
+                self.try_detect_slash_pair(events, source_lang, fa_layout, ctx, exceptions)
+            {
+                return slashed;
+            }
+        }
         full
+    }
+
+    /// Fallback for single-slash bilingual/paired tokens (`نظرت/تصمیمت`, `پروژه/فایل`, `input/output`)
+    /// invoked ONLY after full-token guards (`Url`, `Path`, `Email`, `BareDomain`, etc.), full-token
+    /// lookup, and wrapped-punctuation lookup all returned `NoLexiconMatch`.
+    fn try_detect_slash_pair(
+        &self,
+        events: &[KeyEvent],
+        source_lang: Lang,
+        fa_layout: PersianLayoutKind,
+        ctx: &GuardContext,
+        exceptions: &ExceptionStore,
+    ) -> Option<Decision> {
+        let mut slash_pos: Option<usize> = None;
+        for (i, ev) in events.iter().enumerate() {
+            if ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
+                return None;
+            }
+            if matches!(ev.code, KeyCode::Char('.')) && !ev.shift {
+                return None;
+            }
+            if matches!(ev.code, KeyCode::Char('/')) && !ev.shift {
+                if slash_pos.is_some() {
+                    return None;
+                }
+                slash_pos = Some(i);
+            }
+        }
+        let pos = slash_pos?;
+        if pos < 2 || pos + 2 >= events.len() {
+            return None;
+        }
+        let left_events = &events[..pos];
+        let right_events = &events[pos + 1..];
+        let left_dec = self.decide_decoded(
+            &decode_events(left_events, fa_layout, &self.cfg),
+            source_lang,
+            ctx,
+            exceptions,
+        );
+        let right_dec = self.decide_decoded(
+            &decode_events(right_events, fa_layout, &self.cfg),
+            source_lang,
+            ctx,
+            exceptions,
+        );
+        if left_dec.reason == DecisionReason::AlreadyValidSource
+            && right_dec.reason == DecisionReason::AlreadyValidSource
+        {
+            return Some(Decision::pass_through(
+                DecisionReason::AlreadyValidSource,
+                left_dec.en_zipf,
+                left_dec.fa_zipf,
+            ));
+        }
+        if left_dec.tier != ActionTier::AutoFix
+            || right_dec.tier != ActionTier::AutoFix
+            || left_dec.target != right_dec.target
+        {
+            return None;
+        }
+        let left_repl = left_dec.replacement?;
+        let right_repl = right_dec.replacement?;
+        let mut combined = String::with_capacity(left_repl.len() + 1 + right_repl.len());
+        combined.push_str(&left_repl);
+        combined.push('/');
+        combined.push_str(&right_repl);
+        Some(Decision {
+            tier: ActionTier::AutoFix,
+            target: left_dec.target,
+            replacement: Some(combined),
+            reason: DecisionReason::SingleLangLexiconMatch,
+            en_zipf: left_dec.en_zipf.or(right_dec.en_zipf),
+            fa_zipf: left_dec.fa_zipf.or(right_dec.fa_zipf),
+            confidence: left_dec.confidence,
+        })
     }
 
     pub fn detect_ascii(
@@ -340,10 +550,14 @@ impl Detector {
             self.lexicon.lookup_fa_normalized(&decoded.fa_normalized)
         };
 
+        let target_lexicon_known = match source_lang {
+            Lang::En => fa_zipf.is_some(),
+            Lang::Fa => en_zipf.is_some(),
+        };
         if let Some(reason) = check_hard_guards(
             decoded,
             source_lang,
-            fa_zipf.is_some(),
+            target_lexicon_known,
             ctx,
             exceptions,
             &self.cfg,
@@ -446,6 +660,7 @@ fn leading_edge_punct_for_target(
         Lang::En => match (ev.code, ev.shift) {
             (KeyCode::Char('9'), true) => Some('('),
             (KeyCode::Char('\''), true) => Some('"'),
+            (KeyCode::Char('3'), true) => Some('#'),
             _ => None,
         },
         Lang::Fa => match (ev.code, ev.shift, fa_layout) {
@@ -825,6 +1040,60 @@ mod tests {
                 "Persian word {expected} ({raw:?}) must AutoFix without false contraction collision: {d:?}"
             );
             assert_eq!(d.replacement.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_compounds_suffixes_slash_pairs_and_hashtags_safely_recover() {
+        let dir = std::env::temp_dir().join("akl_detect_test_compounds");
+        let _ = fs::create_dir_all(&dir);
+        let en_tsv = dir.join("en.tsv");
+        let fa_tsv = dir.join("fa.tsv");
+        let en_fst = dir.join("en.fst");
+        let fa_fst = dir.join("fa.fst");
+
+        fs::write(&en_tsv, "multi\t4500\nagent\t5000\nself\t5200\nhost\t4600\ninput\t4200\noutput\t4100\ndefine\t4300\n").unwrap();
+        fs::write(&fa_tsv, "متن\t5000\nباز\t5800\nاسلاید\t4100\nپروژه\t5200\nفایل\t5100\nبورس\t4500\nنظرت\t5100\nتصمیمت\t4600\n").unwrap();
+        build_fst_from_tsv(&en_tsv, &en_fst).unwrap();
+        build_fst_from_tsv(&fa_tsv, &fa_fst).unwrap();
+        let lex = Lexicon::load_from_paths(&en_fst, &fa_fst).unwrap();
+        let det = Detector::new(lex, AppConfig::default());
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        // Hyphenated EN compounds on FA
+        for raw in ["Multi-Agent", "Self-host", ")Multi-Agent("] {
+            let d = det.detect_ascii(raw, Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "{raw:?} should AutoFix: {d:?}");
+        }
+        assert_eq!(
+            det.detect_ascii(")Multi-Agent(", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex)
+                .replacement
+                .as_deref(),
+            Some("(Multi-Agent)")
+        );
+
+        // ZWNJ compound + plural suffix + slash pair + hashtag on EN
+        for (raw, expected) in [
+            ("ljkBfhc", "متن\u{200c}باز"),
+            ("hsghdnih", "اسلایدها"),
+            ("kzvj/jwldlj", "نظرت/تصمیمت"),
+            ("#f,vs", "#بورس"),
+        ] {
+            let d = det.detect_ascii(raw, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "{raw:?} should AutoFix: {d:?}");
+            assert_eq!(d.replacement.as_deref(), Some(expected));
+        }
+
+        // Slash-joined EN pair on FA
+        let en_slash = det.detect_ascii("input/output", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(en_slash.tier, ActionTier::AutoFix);
+        assert_eq!(en_slash.replacement.as_deref(), Some("input/output"));
+
+        // Safe code/URL tokens MUST stay PassThrough!
+        for safe in ["example.com/sign", "#define", "#123", "src/main.rs", ":)"] {
+            let d = det.detect_ascii(safe, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_ne!(d.tier, ActionTier::AutoFix, "{safe:?} must NOT AutoFix: {d:?}");
         }
     }
 }

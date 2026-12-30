@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use core_types::{AppConfig, Lang, PersianLayoutKind};
-use detect::{Detector, Lexicon};
+use detect::{Detector, Lexicon, TechSupplement};
 use engine::{app_profile_from_name, simulate_typing};
 use guards::ExceptionStore;
 use serde::Deserialize;
@@ -57,14 +57,8 @@ fn test_user_reported_bug_regression_archive_zero_errors_and_zero_extra_keys() {
     assert_eq!(archive.schema_version, 1, "unsupported schema_version");
     assert!(!archive.cases.is_empty(), "regression archive must not be empty");
 
-    // Load real external CC BY-SA 4.0 FSTs + MIT tech supplement (never include_bytes!).
-    let lex = Lexicon::load_with_supplement(
-        &data_dir.join("en.fst"),
-        &data_dir.join("fa.fst"),
-        Some(&data_dir.join("en_tech_supplement.tsv")),
-    )
-    .expect("load external lexicons + tech supplement");
-    let detector = Detector::new(lex, AppConfig::default());
+    // Load real external CC BY-SA 4.0 FSTs + MIT supplements (never include_bytes!).
+    let detector = load_real_detector();
     let exceptions = ExceptionStore::new();
 
     let mut seen_ids = HashSet::new();
@@ -153,12 +147,18 @@ struct TypingScenario {
 
 fn load_real_detector() -> Detector {
     let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    let lex = Lexicon::load_with_supplement(
+    let mut lex = Lexicon::load_with_supplement(
         &data_dir.join("en.fst"),
         &data_dir.join("fa.fst"),
         Some(&data_dir.join("en_tech_supplement.tsv")),
     )
     .expect("load external lexicons + tech supplement");
+    let fa_supp_path = data_dir.join("fa_modern_supplement.tsv");
+    if fa_supp_path.is_file() {
+        let fa_supp =
+            TechSupplement::load_from_tsv(&fa_supp_path).expect("load fa modern supplement");
+        lex = lex.with_fa_supplement(fa_supp);
+    }
     Detector::new(lex, AppConfig::default())
 }
 
@@ -242,20 +242,13 @@ fn test_bilingual_typing_scenario_catalog_zero_errors_and_zero_extra_keys() {
         }
     }
 
-    assert!(active_count >= 30, "expected broad active scenario coverage");
+    assert!(active_count >= 45, "expected broad active scenario coverage");
     assert!(planned_count >= 4, "expected tracked Phase 2 frontier scenarios");
 }
 
 #[test]
 fn test_friction_meter_counts_tab_helper_key_as_extra_key() {
-    let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    let lex = Lexicon::load_with_supplement(
-        &data_dir.join("en.fst"),
-        &data_dir.join("fa.fst"),
-        Some(&data_dir.join("en_tech_supplement.tsv")),
-    )
-    .expect("load external lexicons + tech supplement");
-    let detector = Detector::new(lex, AppConfig::default());
+    let detector = load_real_detector();
     let exceptions = ExceptionStore::new();
     let app = app_profile_from_name("standard").unwrap();
 

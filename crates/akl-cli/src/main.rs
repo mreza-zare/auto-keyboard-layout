@@ -247,6 +247,20 @@ fn load_detector(
             }
         }
     };
+    let fa_supp_path = en_fst
+        .parent()
+        .map(|p| p.join("fa_modern_supplement.tsv"))
+        .unwrap_or_else(|| PathBuf::from("data/fa_modern_supplement.tsv"));
+    let lex = match TechSupplement::load_from_tsv(&fa_supp_path) {
+        Ok(fa_supp) => lex.with_fa_supplement(fa_supp),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => lex,
+        Err(e) => {
+            return Err(format!(
+                "failed to load FA modern supplement ({}): {e}",
+                fa_supp_path.display()
+            ));
+        }
+    };
     Ok(Detector::new(lex, AppConfig::default()))
 }
 
