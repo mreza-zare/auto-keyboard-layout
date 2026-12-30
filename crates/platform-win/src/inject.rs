@@ -580,15 +580,46 @@ fn try_em_replace(
     }
 }
 
-fn drain_and_replay_held(hold_rx: &Receiver<RawHookEvent>) -> Result<(), InjectError> {
-    let mut items = Vec::new();
-    for ev in hold_rx.try_iter().take(MAX_REPLAY_BATCH) {
-        items.push(raw_hook_event_to_input_item(ev));
+fn drain_and_replay_with<F>(
+    hold_rx: &Receiver<RawHookEvent>,
+    mut send_batch: F,
+) -> Result<(), InjectError>
+where
+    F: FnMut(&[InputItem]) -> Result<(), InjectError>,
+{
+    let mut items = Vec::with_capacity(MAX_REPLAY_BATCH);
+    loop {
+        items.clear();
+        for ev in hold_rx.try_iter().take(MAX_REPLAY_BATCH) {
+            items.push(raw_hook_event_to_input_item(ev));
+        }
+        if items.is_empty() {
+            return Ok(());
+        }
+        if let Err(err) = send_batch(&items) {
+            // Do not leave stale events stranded in `hold_rx` for a later unrelated injection.
+            while hold_rx.try_recv().is_ok() {}
+            return Err(err);
+        }
     }
-    if items.is_empty() {
-        return Ok(());
-    }
-    send_input_items(&items)
+}
+
+fn finish_inject_with<F>(
+    is_injecting: &AtomicBool,
+    hold_rx: &Receiver<RawHookEvent>,
+    mut send_batch: F,
+) -> Result<(), InjectError>
+where
+    F: FnMut(&[InputItem]) -> Result<(), InjectError>,
+{
+    // Drain while `is_injecting` is still `true` (replayed keys carry `REPLAYED_KEY_TAG` and
+    // bypass the gate) so newly typed real keys cannot jump ahead of held keys.
+    let first = drain_and_replay_with(hold_rx, &mut send_batch);
+    is_injecting.store(false, Ordering::Release);
+    // Drain once more immediately after flipping `false` to catch any straggler enqueued during
+    // the atomic transition.
+    let second = drain_and_replay_with(hold_rx, &mut send_batch);
+    first.and(second)
 }
 
 struct InjectGuard<'a> {
@@ -609,16 +640,14 @@ impl<'a> InjectGuard<'a> {
 
     fn finish(mut self) -> Result<(), InjectError> {
         self.finished = true;
-        self.is_injecting.store(false, Ordering::Release);
-        drain_and_replay_held(self.hold_rx)
+        finish_inject_with(self.is_injecting, self.hold_rx, send_input_items)
     }
 }
 
 impl Drop for InjectGuard<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            self.is_injecting.store(false, Ordering::Release);
-            let _ = drain_and_replay_held(self.hold_rx);
+            let _ = finish_inject_with(self.is_injecting, self.hold_rx, send_input_items);
         }
     }
 }
@@ -977,5 +1006,88 @@ mod tests {
         );
         assert!(!is_injecting.load(Ordering::Acquire));
         assert_eq!(pending_self_switch.load(Ordering::Acquire), 0);
+    }
+
+    fn dummy_hook_event(seq: u32) -> RawHookEvent {
+        RawHookEvent {
+            vk: 0x41 + (seq % 26),
+            scan: seq,
+            flags: 0,
+            is_key_down: seq % 2 == 0,
+            shift: false,
+            caps_lock: false,
+            ctrl: false,
+            alt: false,
+            win: false,
+            alt_gr: false,
+            timestamp_ms: seq as u64,
+        }
+    }
+
+    #[test]
+    fn test_finish_inject_drains_over_64_held_events_in_order_while_is_injecting_stays_true() {
+        let total = 140u32;
+        let (hold_tx, hold_rx) = bounded::<RawHookEvent>(total as usize + 4);
+        for i in 0..total {
+            hold_tx.send(dummy_hook_event(i)).unwrap();
+        }
+
+        let is_injecting = AtomicBool::new(true);
+        let mut batch_sizes = Vec::new();
+        let mut replayed_scans = Vec::new();
+        let mut injecting_states = Vec::new();
+
+        finish_inject_with(&is_injecting, &hold_rx, |batch| {
+            let still_injecting = is_injecting.load(Ordering::Acquire);
+            injecting_states.push(still_injecting);
+            batch_sizes.push(batch.len());
+            for item in batch {
+                match *item {
+                    InputItem::VirtualKey {
+                        scan, extra_info, ..
+                    } => {
+                        assert_eq!(extra_info, REPLAYED_KEY_TAG);
+                        replayed_scans.push(scan as u32);
+                    }
+                    _ => panic!("expected VirtualKey replay item"),
+                }
+            }
+            // Enqueue one straggler after the first batch to verify subsequent drain catches it.
+            if batch_sizes.len() == 1 {
+                hold_tx.send(dummy_hook_event(total)).unwrap();
+            }
+            Ok(())
+        })
+        .expect("finish_inject_with should succeed");
+
+        assert!(!is_injecting.load(Ordering::Acquire));
+        assert!(hold_rx.is_empty(), "hold_rx must not retain stranded events");
+        assert_eq!(batch_sizes, vec![64, 64, 13]);
+        assert!(
+            injecting_states.iter().all(|&s| s),
+            "held keys must replay before is_injecting flips to false"
+        );
+        let expected_scans: Vec<u32> = (0..=total).collect();
+        assert_eq!(replayed_scans, expected_scans);
+    }
+
+    #[test]
+    fn test_drain_and_replay_with_discards_remaining_events_on_send_error() {
+        let (hold_tx, hold_rx) = bounded::<RawHookEvent>(150);
+        for i in 0..100u32 {
+            hold_tx.send(dummy_hook_event(i)).unwrap();
+        }
+
+        let is_injecting = AtomicBool::new(true);
+        let err = finish_inject_with(&is_injecting, &hold_rx, |_batch| {
+            Err(InjectError::SendInputMismatch {
+                expected: 64,
+                sent: 0,
+                win32_err: 5,
+            })
+        });
+        assert!(matches!(err, Err(InjectError::SendInputMismatch { .. })));
+        assert!(!is_injecting.load(Ordering::Acquire));
+        assert!(hold_rx.is_empty(), "must not strand stale events after send error");
     }
 }

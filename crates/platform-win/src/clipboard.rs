@@ -375,10 +375,16 @@ fn pump_send_messages_until(deadline_ms: u64, mut stop: impl FnMut() -> bool) {
     }
 }
 
-fn restore_snapshot(owner: Option<HWND>, snapshot: Option<&ClipboardTextBuf>) {
+fn restore_snapshot(owner: Option<HWND>, snapshot: Option<&ClipboardTextBuf>, expected_seq: u32) {
     let Ok(_guard) = ClipboardGuard::open_with_retry(owner) else {
         return;
     };
+    // Check sequence number INSIDE the open clipboard lock immediately before EmptyClipboard
+    // to prevent TOCTOU races with other processes modifying the clipboard.
+    // SAFETY: Takes no arguments.
+    if unsafe { GetClipboardSequenceNumber() } != expected_seq {
+        return;
+    }
     // SAFETY: Caller holds an open clipboard via `ClipboardGuard`.
     if unsafe { EmptyClipboard() }.is_err() {
         return;
@@ -494,6 +500,7 @@ where
     }
 
     // 5. Send Ctrl+C tagged OWN_KEY_TAG and wait up to 250 ms pumping QS_SENDMESSAGE.
+    let start_seq = inject_ctx.typed_seq.load(Ordering::Acquire);
     send_ctrl_key(VK_C).map_err(ClipboardGuardError::Inject)?;
     let copy_deadline = tick_count_ms().saturating_add(CLIPBOARD_COPY_WAIT_MS);
     pump_send_messages_until(copy_deadline, || {
@@ -515,26 +522,30 @@ where
             == ClipboardPolicy::EditorLineCopy
         {
             drop(_guard);
-            if unsafe { GetClipboardSequenceNumber() } == seq_after_copy {
-                restore_snapshot(owner, snapshot.as_ref());
-            }
+            restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
             return Err(ClipboardGuardError::EditorLineCopy);
         }
         read_unicode_text_from_open_clipboard()
     };
 
     let Some(copied_buf) = copied_buf else {
-        if unsafe { GetClipboardSequenceNumber() } == seq_after_copy {
-            restore_snapshot(owner, snapshot.as_ref());
-        }
+        restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
         return run_fallback_last_word(hwnd_focus, hwnd_fg, fallback_last_word, inject_ctx, convert);
     };
     if copied_buf.is_empty_text() {
         drop(copied_buf);
-        if unsafe { GetClipboardSequenceNumber() } == seq_after_copy {
-            restore_snapshot(owner, snapshot.as_ref());
-        }
+        restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
         return run_fallback_last_word(hwnd_focus, hwnd_fg, fallback_last_word, inject_ctx, convert);
+    }
+
+    let actual_seq = inject_ctx.typed_seq.load(Ordering::Acquire);
+    if actual_seq != start_seq {
+        drop(copied_buf);
+        restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
+        return Err(ClipboardGuardError::Inject(InjectError::AbortedStaleSeq {
+            expected: start_seq,
+            actual: actual_seq,
+        }));
     }
 
     let mut selected_text = copied_buf.to_string_lossy();
@@ -553,9 +564,7 @@ where
     selected_text.zeroize();
 
     let Some((mut converted, target_lang)) = converted_opt else {
-        if unsafe { GetClipboardSequenceNumber() } == seq_after_copy {
-            restore_snapshot(owner, snapshot.as_ref());
-        }
+        restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
         return Err(ClipboardGuardError::Unconvertible);
     };
 
@@ -563,6 +572,7 @@ where
     converted.zeroize();
 
     // 7. Write MarkPrivate() + converted CF_UNICODETEXT, then send Ctrl+V.
+    let mut last_seq = seq_after_copy;
     let write_res = (|| -> Result<u32, ClipboardGuardError> {
         let _guard = ClipboardGuard::open_with_retry(owner)?;
         // SAFETY: Caller holds an open clipboard via `ClipboardGuard`.
@@ -570,8 +580,13 @@ where
             let err = unsafe { GetLastError().0 };
             return Err(ClipboardGuardError::ClipboardWriteFailed(err));
         }
+        last_seq = unsafe { GetClipboardSequenceNumber() };
         mark_private_in_open_clipboard();
-        set_unicode_text_in_open_clipboard(&converted_buf)?;
+        last_seq = unsafe { GetClipboardSequenceNumber() };
+        if let Err(err) = set_unicode_text_in_open_clipboard(&converted_buf) {
+            last_seq = unsafe { GetClipboardSequenceNumber() };
+            return Err(err);
+        }
         Ok(unsafe { GetClipboardSequenceNumber() })
     })();
     drop(converted_buf);
@@ -579,15 +594,22 @@ where
     let seq_written = match write_res {
         Ok(seq) => seq,
         Err(err) => {
-            restore_snapshot(owner, snapshot.as_ref());
+            restore_snapshot(owner, snapshot.as_ref(), last_seq);
             return Err(err);
         }
     };
 
+    let actual_seq = inject_ctx.typed_seq.load(Ordering::Acquire);
+    if actual_seq != start_seq {
+        restore_snapshot(owner, snapshot.as_ref(), seq_written);
+        return Err(ClipboardGuardError::Inject(InjectError::AbortedStaleSeq {
+            expected: start_seq,
+            actual: actual_seq,
+        }));
+    }
+
     if let Err(err) = send_ctrl_key(VK_V) {
-        if unsafe { GetClipboardSequenceNumber() } == seq_written {
-            restore_snapshot(owner, snapshot.as_ref());
-        }
+        restore_snapshot(owner, snapshot.as_ref(), seq_written);
         return Err(ClipboardGuardError::Inject(err));
     }
 
@@ -610,9 +632,7 @@ where
     }
 
     // 9. Restore snapshot only if no other app replaced our transient clipboard content.
-    if unsafe { GetClipboardSequenceNumber() } == seq_written {
-        restore_snapshot(owner, snapshot.as_ref());
-    }
+    restore_snapshot(owner, snapshot.as_ref(), seq_written);
 
     let target_hkl = match target_lang {
         Lang::En => inject_ctx.en_hkl,
