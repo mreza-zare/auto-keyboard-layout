@@ -184,6 +184,18 @@
       "max_extra_keys": 0
     },
     {
+      "id": "SCEN-FA-016",
+      "category": "persian_sentences",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Hazm MIT written & colloquial Persian words (اصولن, اتفاقن, هم‌اندیشی, محافظه‌کار) from EN",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "hw,gk hjthrk ilBhkndad lphtziB;hv ",
+      "expected_screen": "اصولن اتفاقن هم\u200cاندیشی محافظه\u200cکار ",
+      "max_extra_keys": 0
+    },
+    {
       "id": "SCEN-EN-001",
       "category": "english_sentences",
       "status": "active",

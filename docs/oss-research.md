@@ -48,3 +48,12 @@
 
 ### موارد صریحاً **رد‌شده** (Do Not Use)
 - `PolterType/abjad.rs` · `AURA/tools/langmodel.py` & `lang/fa.txt` · `LayoutFixer/Dictionaries.cs::Normalize()` · `retype` (۹,۳۱۴ خط هیوریستیک هاردکد EN/HE + حذف ZWNJ + موس polling) · `KeyboardSwitcher` (ONNX هم‌زمان در hook، `BlockInput`+drop، `SendMessage`، آپدیتر خودکار GitHub، لاگ خام، prefix-block استثناها) · `keyswitch` (لاگ `field_contradiction`، ۱۲+ micro-head روسی، `is_lowercase()` در فارسی) · `KeyFlip` (پسورد Edit-only، `NgramModel` غیرفرکانس‌وزن) · `KeySwitcher` (کل پایپ‌لاین در hook، یادگیری تک‌Backspace، Double-Shift روی key-down، `TypoCorrector` سنگین) · `HomiKey` (`Shift+Home` خودکار) · `RightType` (`Shift+Left` در RTL، `ToUnicodeEx(..., 0)`، اجرای هم‌زمان UIA در hook).
+
+---
+
+## ۳. مراجع تکمیلی زبان فارسی و بازخوانی (فاز ۱/۲/۳)
+
+| منبع | لایسنس | نقش در `auto-keyboard-layout` |
+| --- | :---: | --- |
+| [roshan-research/hazm](https://github.com/roshan-research/hazm) | ✅ `MIT` | منبع `5,381` واژه‌ی پرکاربرد نوشتاری و محاوره‌ای (`words.dat` + `iwords.dat`) در `data/fa_modern_supplement.tsv` (ممیزی‌شده با صفر برخورد EN/Zero-FP/Finglish) + مرجع قواعد `Auto-ZWNJ` اختیاری در فاز ۲/۳ |
+| [artlesshand/dorost-font](https://github.com/artlesshand/dorost-font) | `SIL OFL-1.1` (فونت) / `CC BY-SA 4.0` (دیتای ویکی‌پدیا) | **فقط مرجع مهندسی و ارزیابی** (فایل‌های `.ttf`/`GSUB` کامپایل‌شده وارد محصول نمی‌شوند): متدولوژی بنچمارک جداگانه‌ی متن عادی (`ordinary`) vs خطادار، ابهام‌زدایی با واژه‌ی بعدی و معرفی دیتاست‌های باز فارسی فاز ۲/۳ (`UD_Persian-PerDT`، `UD_Persian-Seraji`، `MaralGPT/persian_blogs` و `Phazel/persian-wikipedia-spelling-corrections`) |

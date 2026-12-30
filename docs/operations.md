@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | `<exe_dir>\data\en.fst`, `fa.fst` | واژه‌نامه‌های استخراج‌شده از `FrequencyWords` / OpenSubtitles | `CC BY-SA 4.0` (جدا از باینری؛ هرگز `include_bytes!`) |
 | `<exe_dir>\data\en_tech_supplement.tsv` | مکمل اصطلاحات فنی انگلیسی (مثل `api`, `github`, `cursor`, `typescript`, `pdf`) | `MIT OR Apache-2.0` |
-| `<exe_dir>\data\fa_modern_supplement.tsv` | مکمل واژگان مدرن روزمره/فنی فارسی (مثل `پلتفرم`, `ایجنت`, `فیدبک`, `دیزاین`) | `MIT OR Apache-2.0` |
+| `<exe_dir>\data\fa_modern_supplement.tsv` | مکمل واژگان مدرن، نوشتاری و محاوره‌ای فارسی (`5,425` واژه؛ شامل داده‌ی `MIT` از `Hazm`) | `MIT OR Apache-2.0` |
 | `<exe_dir>\data\bip39_en.txt` | لیست ۲۰۴۸ کلمه‌ای BIP-0039 برای `SeedTracker` | `MIT` (`bitcoin/bips`) |
 | `%APPDATA%\auto-keyboard-layout\config.json` | تنظیمات کاربر (`fa_layout_override`, `excluded_apps`, کلیدها) | داده‌ی محلی کاربر |
 | `%APPDATA%\auto-keyboard-layout\exceptions.json` | لیست متن‌باز استثناهای کاربر (در صورت نبودن، قبل از باز شدن به‌صورت `[]` ساخته می‌شود) | داده‌ی محلی کاربر |
