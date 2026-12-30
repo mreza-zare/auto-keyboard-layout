@@ -9,3 +9,4 @@ core-types = { path = "../core-types" }
 layout = { path = "../layout" }
 guards = { path = "../guards" }
 fst.workspace = true
+zeroize.workspace = true

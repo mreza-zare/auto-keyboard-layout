@@ -1,8 +1,10 @@
 pub mod builder;
 pub mod collision;
+pub mod supplement;
 
 pub use builder::build_fst_from_tsv;
 pub use collision::is_exact_collision;
+pub use supplement::TechSupplement;
 
 use std::fs;
 use std::io;
@@ -14,11 +16,14 @@ use core_types::{
 use fst::Map;
 use guards::{check_hard_guards, ExceptionStore, GuardContext};
 use layout::{decode_events, decode_physical_ascii, strip_zwnj};
+use zeroize::Zeroize;
 
 /// External FST-backed EN and FA lexicons loaded from disk (never `include_bytes!`).
+/// An optional permissive `TechSupplement` serves strictly as fallback when `en.fst` misses.
 pub struct Lexicon {
     en: Map<Vec<u8>>,
     fa: Map<Vec<u8>>,
+    tech_supplement: TechSupplement,
 }
 
 impl Lexicon {
@@ -27,12 +32,41 @@ impl Lexicon {
         let fa_bytes = fs::read(fa_fst)?;
         let en = Map::new(en_bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let fa = Map::new(fa_bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        Ok(Self { en, fa })
+        Ok(Self {
+            en,
+            fa,
+            tech_supplement: TechSupplement::empty(),
+        })
+    }
+
+    pub fn with_tech_supplement(mut self, supplement: TechSupplement) -> Self {
+        self.tech_supplement = supplement;
+        self
+    }
+
+    /// Load `en.fst`/`fa.fst` plus an optional `TechSupplement` TSV.
+    /// `en.fst` remains strictly authoritative; the supplement is queried only when `en.fst` returns `None`.
+    pub fn load_with_supplement(
+        en_fst: &Path,
+        fa_fst: &Path,
+        tech_tsv: Option<&Path>,
+    ) -> io::Result<Self> {
+        let lex = Self::load_from_paths(en_fst, fa_fst)?;
+        match tech_tsv {
+            Some(path) => {
+                let supp = TechSupplement::load_from_tsv(path)?;
+                Ok(lex.with_tech_supplement(supp))
+            }
+            None => Ok(lex),
+        }
     }
 
     #[inline]
     pub fn lookup_en_lower(&self, lower_word: &str) -> Option<u16> {
-        self.en.get(lower_word.as_bytes()).map(|v| v as u16)
+        self.en
+            .get(lower_word.as_bytes())
+            .map(|v| v as u16)
+            .or_else(|| self.tech_supplement.lookup_lower(lower_word))
     }
 
     #[inline]
@@ -42,10 +76,23 @@ impl Lexicon {
             for (i, b) in word.bytes().enumerate() {
                 buf[i] = b.to_ascii_lowercase();
             }
-            return self.en.get(&buf[..word.len()]).map(|v| v as u16);
+            let lower = std::str::from_utf8(&buf[..word.len()]).ok();
+            let res = self
+                .en
+                .get(&buf[..word.len()])
+                .map(|v| v as u16)
+                .or_else(|| lower.and_then(|s| self.tech_supplement.lookup_lower(s)));
+            buf.zeroize();
+            return res;
         }
-        let low = word.to_ascii_lowercase();
-        self.en.get(low.as_bytes()).map(|v| v as u16)
+        let mut low = word.to_ascii_lowercase();
+        let res = self
+            .en
+            .get(low.as_bytes())
+            .map(|v| v as u16)
+            .or_else(|| self.tech_supplement.lookup_lower(&low));
+        low.zeroize();
+        res
     }
 
     /// Lookup an already-normalized Persian word, falling back to a ZWNJ-stripped key
@@ -326,5 +373,60 @@ mod tests {
         assert_eq!(d.tier, ActionTier::OfferTab, "2-letter word with ZWNJ must not silently AutoFix: {d:?}");
         assert_eq!(d.reason, DecisionReason::BorderlineShortWord);
         assert_eq!(d.replacement.as_deref(), Some("ب\u{200c}ه"));
+    }
+
+    #[test]
+    fn test_tech_supplement_recovers_api_github_prevents_fp_and_respects_en_fst_precedence() {
+        let dir = std::env::temp_dir().join("akl_detect_test_supplement_precedence");
+        let _ = fs::create_dir_all(&dir);
+        let en_tsv = dir.join("en.tsv");
+        let fa_tsv = dir.join("fa.tsv");
+        let en_fst = dir.join("en.fst");
+        let fa_fst = dir.join("fa.fst");
+
+        fs::write(&en_tsv, "docker\t2360\n").unwrap();
+        fs::write(
+            &fa_tsv,
+            "سین\t3578\nزبل\t2997\nسرل\t2941\nزید\t2816\nرپ\t3620\n",
+        )
+        .unwrap();
+        build_fst_from_tsv(&en_tsv, &en_fst).expect("build en fst");
+        build_fst_from_tsv(&fa_tsv, &fa_fst).expect("build fa fst");
+
+        let real_supp = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/en_tech_supplement.tsv");
+        let lex = Lexicon::load_with_supplement(&en_fst, &fa_fst, Some(&real_supp))
+            .expect("load real tech supplement");
+        let det = Detector::new(lex, AppConfig::default());
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        for (raw, expected) in [("API", "API"), ("GitHub", "GitHub")] {
+            let d = det.detect_ascii(raw, Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "expected AutoFix for {raw:?}, got {d:?}");
+            assert_eq!(d.target, Some(Lang::En));
+            assert_eq!(d.replacement.as_deref(), Some(expected));
+        }
+
+        for fp in ["sdk", "cfg", "svg", "cdn", "vm"] {
+            let d = det.detect_ascii(fp, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(
+                d.tier,
+                ActionTier::PassThrough,
+                "expected PassThrough for {fp:?}, got {d:?}"
+            );
+            assert_eq!(
+                d.reason,
+                DecisionReason::ExactCollision,
+                "expected ExactCollision for {fp:?}, got {d:?}"
+            );
+        }
+
+        // Verify en.fst strictly wins over supplement even if a supplement repeats an en.fst key.
+        let dup_supp = dir.join("dup_supp.tsv");
+        fs::write(&dup_supp, "# test\ndocker\t3700\n").unwrap();
+        let lex_dup = Lexicon::load_with_supplement(&en_fst, &fa_fst, Some(&dup_supp))
+            .expect("load dup supplement");
+        assert_eq!(lex_dup.lookup_en_lower("docker"), Some(2360));
     }
 }

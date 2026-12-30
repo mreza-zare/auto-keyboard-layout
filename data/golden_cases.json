@@ -29,6 +29,8 @@
     { "raw": "hello", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "hello" },
     { "raw": "world", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "world" },
     { "raw": "docker", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "docker" },
+    { "raw": "API", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "API" },
+    { "raw": "GitHub", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "GitHub" },
     { "raw": "iPhone", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "iPhone" },
     { "raw": "system", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "system" },
     { "raw": "please", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "please" },

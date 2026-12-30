@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use core_types::{ActionTier, AppConfig, DecisionReason, KeyEvent, Lang, PersianLayoutKind};
-use detect::{build_fst_from_tsv, Detector, Lexicon};
+use detect::{build_fst_from_tsv, Detector, Lexicon, TechSupplement};
 use guards::{ExceptionStore, GuardContext};
 use layout::keymaps::ascii_to_physical;
 use serde::Deserialize;
@@ -71,6 +71,9 @@ enum Command {
         en_fst: PathBuf,
         #[arg(long, default_value = "data/fa.fst")]
         fa_fst: PathBuf,
+        /// Optional MIT tech-term supplement TSV (defaults to data/en_tech_supplement.tsv if present).
+        #[arg(long)]
+        tech_supplement: Option<PathBuf>,
     },
     /// Evaluate golden cases and zero-false-positive corpus.
     Eval {
@@ -82,6 +85,9 @@ enum Command {
         en_fst: PathBuf,
         #[arg(long, default_value = "data/fa.fst")]
         fa_fst: PathBuf,
+        /// Optional MIT tech-term supplement TSV (defaults to data/en_tech_supplement.tsv if present).
+        #[arg(long)]
+        tech_supplement: Option<PathBuf>,
     },
     /// Show top real EN x FA collisions from extracted TSV.
     Collisions {
@@ -98,6 +104,9 @@ enum Command {
         en_fst: PathBuf,
         #[arg(long, default_value = "data/fa.fst")]
         fa_fst: PathBuf,
+        /// Optional MIT tech-term supplement TSV (defaults to data/en_tech_supplement.tsv if present).
+        #[arg(long)]
+        tech_supplement: Option<PathBuf>,
     },
 }
 
@@ -131,19 +140,19 @@ struct ZeroFpCase {
     category: String,
 }
 
-fn parse_lang(s: &str) -> Lang {
+fn parse_lang(s: &str) -> Result<Lang, String> {
     match s {
-        "en" => Lang::En,
-        "fa" => Lang::Fa,
-        other => panic!("unknown lang: {other}"),
+        "en" => Ok(Lang::En),
+        "fa" => Ok(Lang::Fa),
+        other => Err(format!("unknown lang: {other}")),
     }
 }
 
-fn parse_layout(s: &str) -> PersianLayoutKind {
+fn parse_layout(s: &str) -> Result<PersianLayoutKind, String> {
     match s {
-        "standard" => PersianLayoutKind::Standard,
-        "legacy" => PersianLayoutKind::Legacy,
-        other => panic!("unknown layout: {other}"),
+        "standard" => Ok(PersianLayoutKind::Standard),
+        "legacy" => Ok(PersianLayoutKind::Legacy),
+        other => Err(format!("unknown layout: {other}")),
     }
 }
 
@@ -163,9 +172,37 @@ fn reason_name(r: DecisionReason) -> String {
     }
 }
 
-fn load_detector(en_fst: &Path, fa_fst: &Path) -> Result<Detector, String> {
-    let lex = Lexicon::load_from_paths(en_fst, fa_fst)
-        .map_err(|e| format!("failed to load FSTs ({}, {}): {e}", en_fst.display(), fa_fst.display()))?;
+fn load_detector(
+    en_fst: &Path,
+    fa_fst: &Path,
+    tech_supplement: Option<&Path>,
+) -> Result<Detector, String> {
+    let lex = match tech_supplement {
+        Some(path) => Lexicon::load_with_supplement(en_fst, fa_fst, Some(path)).map_err(|e| {
+            format!(
+                "failed to load lexicons ({}, {}, supplement {}): {e}",
+                en_fst.display(),
+                fa_fst.display(),
+                path.display()
+            )
+        })?,
+        None => {
+            let base = Lexicon::load_from_paths(en_fst, fa_fst).map_err(|e| {
+                format!("failed to load FSTs ({}, {}): {e}", en_fst.display(), fa_fst.display())
+            })?;
+            let default_path = Path::new("data/en_tech_supplement.tsv");
+            match TechSupplement::load_from_tsv(default_path) {
+                Ok(supp) => base.with_tech_supplement(supp),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => base,
+                Err(e) => {
+                    return Err(format!(
+                        "failed to load default tech supplement ({}): {e}",
+                        default_path.display()
+                    ));
+                }
+            }
+        }
+    };
     Ok(Detector::new(lex, AppConfig::default()))
 }
 
@@ -189,8 +226,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             println!("Built FA FST ({fa_n} entries) -> {}", fa_out.display());
             Ok(ExitCode::SUCCESS)
         }
-        Command::Test { phrase, from, layout, en_fst, fa_fst } => {
-            let det = load_detector(&en_fst, &fa_fst)?;
+        Command::Test { phrase, from, layout, en_fst, fa_fst, tech_supplement } => {
+            let det = load_detector(&en_fst, &fa_fst, tech_supplement.as_deref())?;
             let ex = ExceptionStore::new();
             let ctx = GuardContext::default();
             let lang: Lang = from.into();
@@ -215,8 +252,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Eval { golden, zero_fp, en_fst, fa_fst } => {
-            let det = load_detector(&en_fst, &fa_fst)?;
+        Command::Eval { golden, zero_fp, en_fst, fa_fst, tech_supplement } => {
+            let det = load_detector(&en_fst, &fa_fst, tech_supplement.as_deref())?;
             let ex = ExceptionStore::new();
             let ctx = GuardContext::default();
 
@@ -227,7 +264,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 
             let mut golden_fail = 0usize;
             for c in &gf.cases {
-                let d = det.detect_ascii(&c.raw, parse_lang(&c.from), parse_layout(&c.layout), &ctx, &ex);
+                let d = det.detect_ascii(&c.raw, parse_lang(&c.from)?, parse_layout(&c.layout)?, &ctx, &ex);
                 let got_tier = tier_name(d.tier);
                 let got_reason = reason_name(d.reason);
                 let ok_tier = got_tier == c.expected_tier;
@@ -245,7 +282,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 
             let mut fp_fail = 0usize;
             for c in &zf.cases {
-                let d = det.detect_ascii(&c.raw, parse_lang(&c.from), parse_layout(&c.layout), &ctx, &ex);
+                let d = det.detect_ascii(&c.raw, parse_lang(&c.from)?, parse_layout(&c.layout)?, &ctx, &ex);
                 if d.tier == ActionTier::AutoFix {
                     fp_fail += 1;
                     eprintln!(
@@ -285,8 +322,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Bench { iters, en_fst, fa_fst } => {
-            let det = load_detector(&en_fst, &fa_fst)?;
+        Command::Bench { iters, en_fst, fa_fst, tech_supplement } => {
+            if iters == 0 {
+                return Err("iters must be >= 1".to_owned());
+            }
+            let det = load_detector(&en_fst, &fa_fst, tech_supplement.as_deref())?;
             let ex = ExceptionStore::new();
             let ctx = GuardContext::default();
             let raw_samples: [(&str, Lang, PersianLayoutKind); 16] = [
@@ -359,5 +399,38 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 ExitCode::FAILURE
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_lang_and_layout_return_err_and_zero_iters_rejected() {
+        assert!(parse_lang("xx").is_err());
+        assert!(parse_layout("xx").is_err());
+
+        let missing_supp = PathBuf::from("this_tech_supplement_does_not_exist_12345.tsv");
+        let res_eval = run(Cli {
+            cmd: Command::Eval {
+                golden: PathBuf::from("data/golden_cases.json"),
+                zero_fp: PathBuf::from("data/zero_fp_corpus.json"),
+                en_fst: PathBuf::from("data/en.fst"),
+                fa_fst: PathBuf::from("data/fa.fst"),
+                tech_supplement: Some(missing_supp),
+            },
+        });
+        assert!(res_eval.is_err(), "explicit missing --tech-supplement must return Err");
+
+        let res_bench = run(Cli {
+            cmd: Command::Bench {
+                iters: 0,
+                en_fst: PathBuf::from("data/en.fst"),
+                fa_fst: PathBuf::from("data/fa.fst"),
+                tech_supplement: None,
+            },
+        });
+        assert!(res_bench.is_err(), "bench --iters 0 must return Err");
     }
 }
