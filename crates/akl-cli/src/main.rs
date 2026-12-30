@@ -411,26 +411,35 @@ mod tests {
         assert!(parse_lang("xx").is_err());
         assert!(parse_layout("xx").is_err());
 
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let missing_supp = PathBuf::from("this_tech_supplement_does_not_exist_12345.tsv");
         let res_eval = run(Cli {
             cmd: Command::Eval {
-                golden: PathBuf::from("data/golden_cases.json"),
-                zero_fp: PathBuf::from("data/zero_fp_corpus.json"),
-                en_fst: PathBuf::from("data/en.fst"),
-                fa_fst: PathBuf::from("data/fa.fst"),
+                golden: data_dir.join("golden_cases.json"),
+                zero_fp: data_dir.join("zero_fp_corpus.json"),
+                en_fst: data_dir.join("en.fst"),
+                fa_fst: data_dir.join("fa.fst"),
                 tech_supplement: Some(missing_supp),
             },
         });
-        assert!(res_eval.is_err(), "explicit missing --tech-supplement must return Err");
+        let eval_err = res_eval.expect_err("explicit missing --tech-supplement must return Err");
+        assert!(
+            eval_err.contains("this_tech_supplement_does_not_exist_12345.tsv"),
+            "expected error mentioning missing supplement filename, got: {eval_err}"
+        );
 
         let res_bench = run(Cli {
             cmd: Command::Bench {
                 iters: 0,
-                en_fst: PathBuf::from("data/en.fst"),
-                fa_fst: PathBuf::from("data/fa.fst"),
+                en_fst: data_dir.join("en.fst"),
+                fa_fst: data_dir.join("fa.fst"),
                 tech_supplement: None,
             },
         });
-        assert!(res_bench.is_err(), "bench --iters 0 must return Err");
+        let bench_err = res_bench.expect_err("bench --iters 0 must return Err");
+        assert!(
+            bench_err.contains("iters"),
+            "expected error mentioning iters, got: {bench_err}"
+        );
     }
 }
