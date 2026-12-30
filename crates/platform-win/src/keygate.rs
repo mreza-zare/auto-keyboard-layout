@@ -198,6 +198,11 @@ impl KeyGate {
     }
 
     #[inline]
+    pub fn current_typed_seq(&self) -> u64 {
+        self.typed_seq.load(Ordering::Acquire)
+    }
+
+    #[inline]
     pub fn pending_self_switch_until_ms(&self) -> &AtomicU64 {
         &self.pending_self_switch_until_ms
     }
@@ -251,6 +256,7 @@ impl KeyGate {
             win,
             alt_gr,
             timestamp_ms,
+            typed_seq: self.current_typed_seq(),
         }
     }
 
@@ -300,10 +306,85 @@ impl KeyGate {
         is_key_down: bool,
         now_ms: u64,
     ) -> GateDecision {
-        // 1. Own and replayed tags MUST immediately bypass `is_injecting` and foreign suppression
-        //    so drain-while-injecting replay reaches the target application straight away.
-        if extra_info == OWN_KEY_TAG || extra_info == REPLAYED_KEY_TAG {
+        // 1a. Own synthetic keystrokes (deletes, Unicode replacement, modifier release) bypass
+        //     `is_injecting` and foreign suppression and are ignored.
+        if extra_info == OWN_KEY_TAG {
             return GateDecision::IgnoreOwn;
+        }
+
+        // 1b. Replayed held keys also bypass `is_injecting` and foreign suppression and NEVER
+        //     swallow (`LRESULT(1)`), update modifier tracking so replayed chords (e.g. Shift+A)
+        //     stay accurate, and enqueue non-modifier key-downs (with bumped `typed_seq`) so
+        //     `WordBuffer` and `UndoStack::tail_since_entry` stay synchronized.
+        if extra_info == REPLAYED_KEY_TAG {
+            if vk == VK_PACKET || is_gamepad_or_reserved_vk(vk) {
+                return GateDecision::IgnoreOwn;
+            }
+            if scan == ALTGR_FAKE_LCTRL_SCAN {
+                self.alt_gr.store(is_key_down, Ordering::Release);
+                return GateDecision::IgnoreOwn;
+            }
+            let is_mod = is_modifier_vk(vk);
+            match vk {
+                VK_LCONTROL => {
+                    self.lctrl.store(is_key_down, Ordering::Release);
+                }
+                VK_RCONTROL => {
+                    self.rctrl.store(is_key_down, Ordering::Release);
+                }
+                VK_LSHIFT => {
+                    self.lshift.store(is_key_down, Ordering::Release);
+                }
+                VK_RSHIFT => {
+                    self.rshift.store(is_key_down, Ordering::Release);
+                }
+                VK_LMENU => {
+                    self.lalt.store(is_key_down, Ordering::Release);
+                }
+                VK_RMENU => {
+                    self.ralt.store(is_key_down, Ordering::Release);
+                    if !is_key_down {
+                        self.alt_gr.store(false, Ordering::Release);
+                    }
+                }
+                VK_LWIN => {
+                    self.lwin.store(is_key_down, Ordering::Release);
+                }
+                VK_RWIN => {
+                    self.rwin.store(is_key_down, Ordering::Release);
+                }
+                _ => {}
+            }
+            if !is_key_down || is_mod {
+                return GateDecision::IgnoreOwn;
+            }
+            let seq = if vk != VK_CAPITAL {
+                self.typed_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+            } else {
+                self.typed_seq.load(Ordering::Acquire)
+            };
+            let ctrl = self.lctrl.load(Ordering::Acquire) || self.rctrl.load(Ordering::Acquire);
+            let shift = self.lshift.load(Ordering::Acquire) || self.rshift.load(Ordering::Acquire);
+            let alt_gr = self.alt_gr.load(Ordering::Acquire);
+            let alt_raw = self.lalt.load(Ordering::Acquire)
+                || self.ralt.load(Ordering::Acquire)
+                || (flags & LLKHF_ALTDOWN) != 0;
+            let alt_eff = alt_raw && !alt_gr;
+            let win = self.lwin.load(Ordering::Acquire) || self.rwin.load(Ordering::Acquire);
+            return GateDecision::ForwardAndEnqueue(RawHookEvent {
+                vk,
+                scan,
+                flags,
+                is_key_down,
+                shift,
+                caps_lock: self.caps_lock.load(Ordering::Acquire),
+                ctrl,
+                alt: alt_eff,
+                win,
+                alt_gr,
+                timestamp_ms: now_ms,
+                typed_seq: seq,
+            });
         }
 
         // 2. Ignore synthetic Unicode packets and gamepad/reserved virtual keys.
@@ -377,10 +458,12 @@ impl KeyGate {
         }
 
         // 7. Bump `typed_seq` on real non-modifier, non-CapsLock key-downs so stale queued
-        //    injections abort before deleting anything.
-        if is_key_down && !is_mod && vk != VK_CAPITAL {
-            self.typed_seq.fetch_add(1, Ordering::AcqRel);
-        }
+        //    injections abort before deleting anything, and capture the exact `seq` for this event.
+        let seq = if is_key_down && !is_mod && vk != VK_CAPITAL {
+            self.typed_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+        } else {
+            self.typed_seq.load(Ordering::Acquire)
+        };
 
         // 8. Hold-and-replay during active injection with a 120 ms fail-open timeout.
         if self.is_injecting.load(Ordering::Acquire) {
@@ -464,7 +547,7 @@ impl KeyGate {
                 && !win
                 && (vk == VK_PAUSE || (vk == VK_CANCEL && ctrl))
             {
-                return GateDecision::ConsumeHotkey(HotkeyKind::TogglePause);
+                return GateDecision::ConsumeHotkey(HotkeyKind::ManualConvert);
             }
             if (hk & HK_PAUSE_CAP) != 0
                 && vk == VK_P
@@ -514,6 +597,7 @@ impl KeyGate {
             win,
             alt_gr,
             timestamp_ms: now_ms,
+            typed_seq: seq,
         })
     }
 }
@@ -532,13 +616,18 @@ mod tests {
         let gate = KeyGate::new(HotkeyConfig::default());
         gate.begin_inject(100);
 
-        // Own and replayed tags MUST bypass `is_injecting` and return IgnoreOwn.
+        // Own tag MUST bypass `is_injecting` and return IgnoreOwn.
         assert_eq!(
             gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED, OWN_KEY_TAG, true, 101),
             GateDecision::IgnoreOwn
         );
-        assert_eq!(
+        // Replayed tag MUST bypass `is_injecting` and enqueue on key-down (IgnoreOwn on key-up).
+        assert!(matches!(
             gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED, REPLAYED_KEY_TAG, true, 102),
+            GateDecision::ForwardAndEnqueue(_)
+        ));
+        assert_eq!(
+            gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED | LLKHF_UP, REPLAYED_KEY_TAG, false, 103),
             GateDecision::IgnoreOwn
         );
 
@@ -622,13 +711,17 @@ mod tests {
             gate.evaluate(VK_A, 0x1E, 0, 0, true, 1120),
             GateDecision::HoldForReplay
         );
-        // Own and replayed keys still pass straight through as IgnoreOwn.
+        // Own keys pass straight through as IgnoreOwn; replayed key-downs enqueue even while injecting.
         assert_eq!(
             gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED, OWN_KEY_TAG, true, 1050),
             GateDecision::IgnoreOwn
         );
-        assert_eq!(
+        assert!(matches!(
             gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED, REPLAYED_KEY_TAG, true, 1055),
+            GateDecision::ForwardAndEnqueue(_)
+        ));
+        assert_eq!(
+            gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED | LLKHF_UP, REPLAYED_KEY_TAG, false, 1056),
             GateDecision::IgnoreOwn
         );
 
@@ -831,10 +924,10 @@ mod tests {
             GateDecision::PassThrough
         );
 
-        // Pause (0x13) and Ctrl+Break (0x03) -> TogglePause
+        // Pause (0x13) and Ctrl+Break (0x03) -> ManualConvert (ADR-007)
         assert_eq!(
             gate.evaluate(VK_PAUSE, 0x45, 0, 0, true, 300),
-            GateDecision::ConsumeHotkey(HotkeyKind::TogglePause)
+            GateDecision::ConsumeHotkey(HotkeyKind::ManualConvert)
         );
         assert_eq!(
             gate.evaluate(VK_LCONTROL, 0x1D, 0, 0, true, 310),
@@ -842,7 +935,7 @@ mod tests {
         );
         assert_eq!(
             gate.evaluate(VK_CANCEL, 0x46, LLKHF_EXTENDED, 0, true, 315),
-            GateDecision::ConsumeHotkey(HotkeyKind::TogglePause)
+            GateDecision::ConsumeHotkey(HotkeyKind::ManualConvert)
         );
         assert_eq!(
             gate.evaluate(VK_LCONTROL, 0x1D, LLKHF_UP, 0, false, 320),
@@ -985,5 +1078,63 @@ mod tests {
             assert!(avg_us <= 6.5, "KeyGate avg {avg_us:.3} us exceeded 6.5 us");
             assert!(p99_us <= 6.5, "KeyGate p99 {p99_us:.3} us exceeded 6.5 us");
         }
+    }
+
+    #[test]
+    fn test_keygate_typed_seq_monotonic_and_replayed_key_enqueues_during_inject() {
+        let gate = KeyGate::new(HotkeyConfig::default());
+
+        // Two back-to-back real key-downs capture strictly increasing typed_seq values.
+        let ev1 = match gate.evaluate(VK_A, 0x1E, 0, 0, true, 100) {
+            GateDecision::ForwardAndEnqueue(ev) => ev,
+            other => panic!("expected ForwardAndEnqueue, got {other:?}"),
+        };
+        let ev2 = match gate.evaluate(VK_A + 1, 0x30, 0, 0, true, 105) {
+            GateDecision::ForwardAndEnqueue(ev) => ev,
+            other => panic!("expected ForwardAndEnqueue, got {other:?}"),
+        };
+        assert_eq!(ev1.typed_seq, 1);
+        assert_eq!(ev2.typed_seq, 2);
+        assert_eq!(gate.current_typed_seq(), 2);
+
+        // During active injection, REPLAYED_KEY_TAG updates replayed modifiers and enqueues
+        // non-modifier key-downs with bumped typed_seq (never HoldForReplay or swallowed).
+        gate.begin_inject(200);
+        assert_eq!(
+            gate.evaluate(VK_LSHIFT, 0x2A, LLKHF_INJECTED, REPLAYED_KEY_TAG, true, 201),
+            GateDecision::IgnoreOwn
+        );
+        let replayed = match gate.evaluate(VK_A, 0x1E, LLKHF_INJECTED, REPLAYED_KEY_TAG, true, 202)
+        {
+            GateDecision::ForwardAndEnqueue(ev) => ev,
+            other => panic!("expected ForwardAndEnqueue for replayed key-down, got {other:?}"),
+        };
+        assert!(replayed.shift, "replayed key-down should reflect replayed Shift");
+        assert_eq!(replayed.typed_seq, 3);
+        assert_eq!(gate.current_typed_seq(), 3);
+        assert_eq!(
+            gate.evaluate(
+                VK_A,
+                0x1E,
+                LLKHF_INJECTED | LLKHF_UP,
+                REPLAYED_KEY_TAG,
+                false,
+                203
+            ),
+            GateDecision::IgnoreOwn
+        );
+        assert_eq!(
+            gate.evaluate(
+                VK_LSHIFT,
+                0x2A,
+                LLKHF_INJECTED | LLKHF_UP,
+                REPLAYED_KEY_TAG,
+                false,
+                204
+            ),
+            GateDecision::IgnoreOwn
+        );
+        assert!(!gate.held_modifiers().lshift);
+        gate.end_inject();
     }
 }

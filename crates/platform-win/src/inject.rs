@@ -29,6 +29,8 @@ pub const NOTEPAD_CHAR_PACE_MS: u64 = 1;
 pub const CHROMIUM_CHUNK_GAP_MS: u64 = 3;
 pub const SMTO_ABORTIFHUNG_MS: u32 = 150;
 
+const HKL_REPLAY_SETTLE_MS: u64 = 8;
+
 const EM_GETSEL: u32 = 0x00B0;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_REPLACESEL: u32 = 0x00C2;
@@ -252,7 +254,26 @@ pub fn build_send_input_batches(
     }
 
     if span.vk_back_count > 0 {
-        let mut del_items = Vec::with_capacity(span.vk_back_count * 2);
+        let emit_drop_completion = app.drop_completion && !trailing_space;
+        let mut del_items = Vec::with_capacity(
+            span.vk_back_count * 2 + if emit_drop_completion { 2 } else { 0 },
+        );
+        if emit_drop_completion {
+            del_items.push(InputItem::VirtualKey {
+                vk: VK_DELETE.0,
+                scan: 0,
+                key_up: false,
+                extended: true,
+                extra_info: OWN_KEY_TAG,
+            });
+            del_items.push(InputItem::VirtualKey {
+                vk: VK_DELETE.0,
+                scan: 0,
+                key_up: true,
+                extended: true,
+                extra_info: OWN_KEY_TAG,
+            });
+        }
         for _ in 0..span.vk_back_count {
             del_items.push(InputItem::VirtualKey {
                 vk: VK_BACK.0,
@@ -708,6 +729,9 @@ pub fn inject_replacement(
                         target_hkl,
                         pending_self_switch_until_ms,
                     );
+                    if target_hkl != 0 && !hold_rx.is_empty() {
+                        sleep_ms_high_res(HKL_REPLAY_SETTLE_MS);
+                    }
                 }
                 return guard.finish();
             }
@@ -726,6 +750,9 @@ pub fn inject_replacement(
 
     if !app.word_prepare_layout {
         mark_pending_and_request_hkl(hwnd_focus, hwnd_fg, target_hkl, pending_self_switch_until_ms);
+        if target_hkl != 0 && !hold_rx.is_empty() {
+            sleep_ms_high_res(HKL_REPLAY_SETTLE_MS);
+        }
     }
 
     guard.finish()
@@ -960,6 +987,7 @@ mod tests {
             win: false,
             alt_gr: false,
             timestamp_ms: 123,
+            typed_seq: 0,
         });
         assert_eq!(
             replayed,
@@ -1006,6 +1034,40 @@ mod tests {
         );
         assert!(!is_injecting.load(Ordering::Acquire));
         assert_eq!(pending_self_switch.load(Ordering::Acquire), 0);
+
+        // Passing an older RawHookEvent.typed_seq captured by KeyGate::evaluate aborts cleanly.
+        let gate = crate::keygate::KeyGate::new(core_types::HotkeyConfig::default());
+        let ev1 = match gate.evaluate(0x41, 0x1E, 0, 0, true, 10) {
+            crate::keygate::GateDecision::ForwardAndEnqueue(ev) => ev,
+            other => panic!("expected ForwardAndEnqueue, got {other:?}"),
+        };
+        let ev2 = match gate.evaluate(0x42, 0x30, 0, 0, true, 11) {
+            crate::keygate::GateDecision::ForwardAndEnqueue(ev) => ev,
+            other => panic!("expected ForwardAndEnqueue, got {other:?}"),
+        };
+        assert!(ev2.typed_seq > ev1.typed_seq);
+        let stale_res = inject_replacement(
+            0,
+            0,
+            DeleteSpan::of("a "),
+            "ش",
+            true,
+            0xF025_0429,
+            &app,
+            ModifierState::default(),
+            gate.typed_seq(),
+            ev1.typed_seq,
+            gate.is_injecting(),
+            Some(gate.pending_self_switch_until_ms()),
+            &hold_rx,
+        );
+        assert_eq!(
+            stale_res,
+            Err(InjectError::AbortedStaleSeq {
+                expected: ev1.typed_seq,
+                actual: ev2.typed_seq,
+            })
+        );
     }
 
     fn dummy_hook_event(seq: u32) -> RawHookEvent {
@@ -1021,6 +1083,7 @@ mod tests {
             win: false,
             alt_gr: false,
             timestamp_ms: seq as u64,
+            typed_seq: seq as u64,
         }
     }
 
@@ -1089,5 +1152,67 @@ mod tests {
         assert!(matches!(err, Err(InjectError::SendInputMismatch { .. })));
         assert!(!is_injecting.load(Ordering::Acquire));
         assert!(hold_rx.is_empty(), "must not strand stale events after send error");
+    }
+
+    #[test]
+    fn test_chromium_drop_completion_emits_leading_vk_delete_only_when_no_trailing_space() {
+        let chrome = AppProfile::for_kind(AppKind::Chromium);
+        assert!(chrome.drop_completion);
+
+        // Without trailing space: emit one VK_DELETE (extended) before VK_BACK deletes.
+        let no_space = build_send_input_batches(
+            DeleteSpan::of("of"),
+            "خب",
+            false,
+            ModifierState::default(),
+            &chrome,
+        );
+        assert_eq!(no_space[0].items.len(), 6);
+        assert_eq!(
+            no_space[0].items[0],
+            InputItem::VirtualKey {
+                vk: VK_DELETE.0,
+                scan: 0,
+                key_up: false,
+                extended: true,
+                extra_info: OWN_KEY_TAG,
+            }
+        );
+        assert_eq!(
+            no_space[0].items[1],
+            InputItem::VirtualKey {
+                vk: VK_DELETE.0,
+                scan: 0,
+                key_up: true,
+                extended: true,
+                extra_info: OWN_KEY_TAG,
+            }
+        );
+        assert_eq!(
+            no_space[0].items[2],
+            InputItem::VirtualKey {
+                vk: VK_BACK.0,
+                scan: 0,
+                key_up: false,
+                extended: false,
+                extra_info: OWN_KEY_TAG,
+            }
+        );
+
+        // With trailing space: Space already cleared inline completion, so NO leading VK_DELETE.
+        let with_space = build_send_input_batches(
+            DeleteSpan::of("of "),
+            "خب",
+            true,
+            ModifierState::default(),
+            &chrome,
+        );
+        assert_eq!(with_space[0].items.len(), 6);
+        assert!(with_space[0].items.iter().all(|item| {
+            matches!(
+                item,
+                InputItem::VirtualKey { vk, .. } if *vk == VK_BACK.0
+            )
+        }));
     }
 }

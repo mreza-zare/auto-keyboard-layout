@@ -127,20 +127,40 @@ mod tests {
         assert!(!wb.poisoned);
         assert!(wb.events().is_empty());
 
-        // Single-space completed word without auto-replace restores on backspace.
+        // Active word returns trailing_space = false.
         for c in "sghl".chars() {
             assert!(wb.push(key_ascii(c, 0)));
         }
+        assert_eq!(
+            wb.last_word_text(Lang::En, PersianLayoutKind::Standard, &AppConfig::default()),
+            Some(("sghl".to_owned(), false))
+        );
+        // Single-space completed word without auto-replace returns trailing_space = true and restores on backspace.
         wb.commit_word(true, false);
         assert!(wb.settled);
         assert!(wb.events().is_empty());
         assert_eq!(
-            wb.last_word_text(Lang::En, PersianLayoutKind::Standard, &AppConfig::default())
-                .as_deref(),
-            Some("sghl")
+            wb.last_word_text(Lang::En, PersianLayoutKind::Standard, &AppConfig::default()),
+            Some(("sghl".to_owned(), true))
         );
         assert!(wb.pop_backspace());
         assert_eq!(wb.events().len(), 4);
+
+        // Raw un-normalized Persian length is preserved on Lang::Fa (e.g. trailing ZWNJ "ب\u{200c}"
+        // has 2 screen chars while `fa_normalized` strips trailing ZWNJ to 1 char).
+        wb.clear();
+        assert!(wb.push(key_ascii('f', 0)));
+        assert!(wb.push(key_ascii('B', 1)));
+        assert_eq!(
+            wb.last_word_text(Lang::Fa, PersianLayoutKind::Standard, &AppConfig::default()),
+            Some(("ب\u{200c}".to_owned(), false))
+        );
+        wb.commit_word(true, false);
+        assert_eq!(
+            wb.last_word_text(Lang::Fa, PersianLayoutKind::Standard, &AppConfig::default()),
+            Some(("ب\u{200c}".to_owned(), true))
+        );
+        assert!(wb.pop_backspace());
 
         // Auto-replaced word must NOT restore on backspace.
         wb.commit_word(true, true);
@@ -562,9 +582,8 @@ mod tests {
         assert_eq!(
             engine
                 .word_buffer()
-                .last_word_text(Lang::En, PersianLayoutKind::Standard, &cfg)
-                .as_deref(),
-            Some("of")
+                .last_word_text(Lang::En, PersianLayoutKind::Standard, &cfg),
+            Some(("of".to_owned(), true))
         );
 
         // Manual conversion EN -> FA and FA -> EN.
@@ -583,6 +602,22 @@ mod tests {
         assert_eq!(
             engine.convert_manual_text("   ", Lang::En, PersianLayoutKind::Standard, &cfg),
             None
+        );
+        assert_eq!(
+            engine.convert_manual_text("سلام\r\nخوب", Lang::Fa, PersianLayoutKind::Standard, &cfg),
+            Some(("sghl\r\no,f".to_owned(), Lang::En))
+        );
+        assert_eq!(
+            engine.convert_manual_text(" سلام ", Lang::Fa, PersianLayoutKind::Standard, &cfg),
+            Some((" sghl ".to_owned(), Lang::En))
+        );
+        assert_eq!(
+            engine.convert_manual_text("sghl\r\no,f", Lang::En, PersianLayoutKind::Standard, &cfg),
+            Some(("سلام\r\nخوب".to_owned(), Lang::Fa))
+        );
+        assert_eq!(
+            engine.convert_manual_text("\tsghl ", Lang::En, PersianLayoutKind::Standard, &cfg),
+            Some(("\tسلام ".to_owned(), Lang::Fa))
         );
 
         // 2-char non-collision "fBi" -> OfferTab (never silent AutoFix).

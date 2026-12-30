@@ -91,12 +91,14 @@ impl SharedUiNotifier {
 struct SavedManualWord {
     text: String,
     lang: Lang,
+    trailing_space: bool,
     saved_at_ms: u64,
 }
 
 impl SavedManualWord {
     fn clear(&mut self) {
         self.text.zeroize();
+        self.trailing_space = false;
         self.saved_at_ms = 0;
     }
 }
@@ -667,6 +669,7 @@ fn run_worker_loop(
     let mut saved_manual_word = SavedManualWord {
         text: String::new(),
         lang: Lang::En,
+        trailing_space: false,
         saved_at_ms: 0,
     };
 
@@ -674,11 +677,12 @@ fn run_worker_loop(
                           fg: isize,
                           class_name: &str,
                           fullscreen: bool,
+                          paused: bool,
                           last_fa: isize,
                           tracker: &mut PwHintTracker,
                           uia: &UiaWorkerHandle,
                           notifier: &SharedUiNotifier| {
-        if flag != PasswordFlag::Password || fullscreen {
+        if flag != PasswordFlag::Password || fullscreen || paused {
             if tracker.hide_if_inactive(flag) {
                 notifier.send(UiCommand::HidePwHint);
             }
@@ -768,6 +772,9 @@ fn run_worker_loop(
                     Ok(RuntimeCommand::TogglePause) => {
                         let paused = engine.on_toggle_pause();
                         gate.clear_tab_offer();
+                        gate.set_app_allows_tab_popup(
+                            current_profile.allow_tab_popup && !current_fullscreen && !paused,
+                        );
                         saved_manual_word.clear();
                         notifier.send(UiCommand::HideTabPopup);
                         notifier.send(UiCommand::HidePwHint);
@@ -805,6 +812,7 @@ fn run_worker_loop(
                         current_fg,
                         &current_class,
                         current_fullscreen,
+                        engine.is_paused(),
                         last_fa_hkl,
                         &mut pwhint_tracker,
                         &uia,
@@ -840,10 +848,13 @@ fn run_worker_loop(
                                 (Lang::En, None)
                             };
                             let (fa_kind, _) = resolve_fa_layout(&installed_fa, layout_override, detected_fa, last_fa_hkl);
-                            if let Some(word) = engine.word_buffer().last_word_text(source_lang, fa_kind, &app_cfg) {
+                            if let Some((word, trailing_space)) =
+                                engine.word_buffer().last_word_text(source_lang, fa_kind, &app_cfg)
+                            {
                                 saved_manual_word.clear();
                                 saved_manual_word.text = word;
                                 saved_manual_word.lang = source_lang;
+                                saved_manual_word.trailing_space = trailing_space;
                                 saved_manual_word.saved_at_ms = timestamp_ms;
                             }
                         } else {
@@ -858,6 +869,7 @@ fn run_worker_loop(
                                 current_fg,
                                 &current_class,
                                 current_fullscreen,
+                                engine.is_paused(),
                                 last_fa_hkl,
                                 &mut pwhint_tracker,
                                 &uia,
@@ -865,7 +877,10 @@ fn run_worker_loop(
                             );
                         }
                     }
-                    HookControlEvent::TabAccepted { timestamp_ms } => {
+                    HookControlEvent::TabAccepted {
+                        timestamp_ms,
+                        typed_seq,
+                    } => {
                         gate.clear_tab_offer();
                         notifier.send(UiCommand::HideTabPopup);
                         if safety.is_protected() || safety.is_terminal_element() || current_fullscreen {
@@ -880,7 +895,6 @@ fn run_worker_loop(
                         }) = engine.on_tab_accept(timestamp_ms, &current_profile)
                         {
                             let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
-                            let expected_seq = gate.typed_seq().load(Ordering::Acquire);
                             let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { hwnd_fg };
                             let (_, detected_fa) = if target_hwnd != 0 {
                                 active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
@@ -899,12 +913,16 @@ fn run_worker_loop(
                                 fa_hkl,
                                 last_en_hkl,
                                 &current_profile,
-                                expected_seq,
+                                typed_seq,
                             );
                             text.zeroize();
                         }
                     }
-                    HookControlEvent::Hotkey { kind, timestamp_ms } => {
+                    HookControlEvent::Hotkey {
+                        kind,
+                        timestamp_ms,
+                        typed_seq,
+                    } => {
                         match kind {
                             HotkeyKind::TogglePause => {
                                 let paused = engine.on_toggle_pause();
@@ -933,7 +951,6 @@ fn run_worker_loop(
                                 }) = engine.on_undo_hotkey()
                                 {
                                     let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
-                                    let expected_seq = gate.typed_seq().load(Ordering::Acquire);
                                     let _ = do_inject(
                                         hwnd_focus,
                                         hwnd_fg,
@@ -945,7 +962,7 @@ fn run_worker_loop(
                                         last_fa_hkl,
                                         last_en_hkl,
                                         &current_profile,
-                                        expected_seq,
+                                        typed_seq,
                                     );
                                     text.zeroize();
                                 }
@@ -970,37 +987,37 @@ fn run_worker_loop(
                                 let (fa_kind, fa_hkl) =
                                     resolve_fa_layout(&installed_fa, layout_override, detected_fa, last_fa_hkl);
                                 let en_hkl = resolve_preferred_en_hkl(last_en_hkl);
-                                let mut fallback_text = engine
-                                    .word_buffer()
-                                    .last_word_text(source_lang, fa_kind, &app_cfg);
+                                let mut fallback_text = None;
                                 let mut fallback_lang = source_lang;
-                                if fallback_text.is_none()
-                                    && !saved_manual_word.text.is_empty()
+                                let mut fallback_trailing_space = false;
+                                if let Some((word, trailing_space)) = engine
+                                    .word_buffer()
+                                    .last_word_text(source_lang, fa_kind, &app_cfg)
+                                {
+                                    fallback_text = Some(word);
+                                    fallback_trailing_space = trailing_space;
+                                } else if !saved_manual_word.text.is_empty()
                                     && timestamp_ms.saturating_sub(saved_manual_word.saved_at_ms)
                                         <= MANUAL_SAVED_WORD_TTL_MS
                                 {
                                     fallback_text = Some(saved_manual_word.text.clone());
                                     fallback_lang = saved_manual_word.lang;
+                                    fallback_trailing_space = saved_manual_word.trailing_space;
                                 }
                                 saved_manual_word.clear();
                                 let fallback_ref = fallback_text
                                     .as_deref()
-                                    .map(|w| (w, fallback_lang));
-                                let expected_seq = gate.typed_seq().load(Ordering::Acquire);
+                                    .map(|w| (w, fallback_lang, fallback_trailing_space));
                                 let inject_ctx = ClipboardInjectCtx {
                                     app: &current_profile,
                                     en_hkl,
                                     fa_hkl,
-                                    typed_seq: gate.typed_seq(),
-                                    expected_seq,
-                                    is_injecting: gate.is_injecting(),
+                                    expected_seq: typed_seq,
+                                    gate: &gate,
                                     hold_rx: &hold_rx,
-                                    pending_self_switch_until_ms: Some(
-                                        gate.pending_self_switch_until_ms(),
-                                    ),
                                 };
                                 let held_mods = gate.held_modifiers();
-                                let _ = convert_selection_via_clipboard(
+                                if convert_selection_via_clipboard(
                                     hwnd_focus,
                                     hwnd_fg,
                                     &safety,
@@ -1010,7 +1027,11 @@ fn run_worker_loop(
                                     |selected, lang| {
                                         engine.convert_manual_text(selected, lang, fa_kind, &app_cfg)
                                     },
-                                );
+                                )
+                                .is_ok()
+                                {
+                                    engine.word_buffer_mut().clear();
+                                }
                                 gate.end_inject();
                                 if let Some(ref mut ft) = fallback_text {
                                     ft.zeroize();
@@ -1023,12 +1044,13 @@ fn run_worker_loop(
             recv(key_rx) -> msg => {
                 let Ok(raw_ev) = msg else { break; };
                 if raw_ev.vk == VK_CAPITAL {
-                    if safety.flag() == PasswordFlag::Password {
+                    if safety.flag() == PasswordFlag::Password && !engine.is_paused() {
                         refresh_pwhint(
                             PasswordFlag::Password,
                             current_fg,
                             &current_class,
                             current_fullscreen,
+                            engine.is_paused(),
                             last_fa_hkl,
                             &mut pwhint_tracker,
                             &uia,
@@ -1046,6 +1068,9 @@ fn run_worker_loop(
                     gate.clear_tab_offer();
                     saved_manual_word.clear();
                     notifier.send(UiCommand::HideTabPopup);
+                    if engine.is_paused() {
+                        continue;
+                    }
                     let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
                     let target_hwnd = if hwnd_focus != 0 {
                         hwnd_focus
@@ -1070,6 +1095,7 @@ fn run_worker_loop(
                             current_fg,
                             &current_class,
                             current_fullscreen,
+                            engine.is_paused(),
                             last_fa_hkl,
                             &mut pwhint_tracker,
                             &uia,
@@ -1157,7 +1183,7 @@ fn run_worker_loop(
                     manual_switch_protected: false,
                     seed_phrase_window: seed_active,
                 };
-                let expected_seq = gate.typed_seq().load(Ordering::Acquire);
+                let expected_seq = raw_ev.typed_seq;
 
                 let action = engine.on_key_event(
                     key_ev,
@@ -1260,6 +1286,7 @@ fn run_worker_loop(
                         current_fg,
                         &current_class,
                         current_fullscreen,
+                        engine.is_paused(),
                         last_fa_hkl,
                         &mut pwhint_tracker,
                         &uia,

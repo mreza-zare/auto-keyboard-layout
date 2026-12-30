@@ -47,7 +47,7 @@ const TERMINAL_OR_IDE_EXES: &[&str] = &[
     "devenv.exe",
 ];
 
-const CHROMIUM_EXES: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe"];
+const CHROMIUM_EXES: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "obsidian.exe"];
 
 const CHAT_EXES: &[&str] = &[
     "telegram.exe",
@@ -505,8 +505,8 @@ mod tests {
         assert_eq!(win10_np.kind, AppKind::Standard);
         assert!(win10_np.use_em_replace);
 
-        // Chromium family.
-        for exe in ["chrome.exe", "msedge.exe", "brave.exe"] {
+        // Chromium family (including Electron apps such as Obsidian).
+        for exe in ["chrome.exe", "msedge.exe", "brave.exe", "obsidian.exe"] {
             let prof = classify_process_and_window(
                 exe,
                 "Chrome_WidgetWin_1",

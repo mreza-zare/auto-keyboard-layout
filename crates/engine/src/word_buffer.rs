@@ -168,33 +168,35 @@ impl WordBuffer {
         self.len == 0
     }
 
-    /// Returns the active word (or last non-replaced single-space word) decoded in `source_lang`
-    /// for empty-selection manual conversion fallback.
+    /// Returns `(raw_word_in_source_lang, trailing_space)` for the active word (`trailing_space = false`)
+    /// or last non-replaced single-space word (`trailing_space = true`) for empty-selection manual
+    /// conversion fallback. Uses raw `decoded.fa` (not `decoded.fa_normalized`) on `Lang::Fa` so
+    /// `DeleteSpan` matches screen characters exactly.
     pub fn last_word_text(
         &self,
         source_lang: Lang,
         fa_layout: PersianLayoutKind,
         cfg: &AppConfig,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         if self.poisoned {
             return None;
         }
-        let slice = if self.len > 0 {
-            &self.buf[..self.len]
+        let (slice, trailing_space) = if self.len > 0 {
+            (&self.buf[..self.len], false)
         } else if self.last_len > 0 {
-            &self.last_buf[..self.last_len]
+            (&self.last_buf[..self.last_len], true)
         } else {
             return None;
         };
         let decoded = decode_events(slice, fa_layout, cfg);
         let text = match source_lang {
             Lang::En => decoded.en.clone(),
-            Lang::Fa => decoded.fa_normalized.clone(),
+            Lang::Fa => decoded.fa.clone(),
         };
         if text.is_empty() {
             None
         } else {
-            Some(text)
+            Some((text, trailing_space))
         }
     }
 }

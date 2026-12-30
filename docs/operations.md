@@ -45,8 +45,8 @@ cargo build --release -p app-tray
 | میانبر / گزینه | عملکرد |
 | --- | --- |
 | `Shift+Backspace` | Undo پشته‌ای تا ۸ اصلاح اخیر (`original_hkl` هر ورودی حفظ می‌شود) |
-| `Ctrl+Shift+Space` | تبدیل دستی متن انتخاب‌شده از طریق کلیپ‌بورد امن (`ClipboardSnapshot`)؛ در صورت خالی بودن انتخاب، تبدیل آخرین کلمه‌ی غیرتبدیل‌شده |
-| `Pause` / `Ctrl+Break` / `Ctrl+Alt+P` | توقف موقت / از سرگیری (`Pause / Resume`) |
+| `Ctrl+Shift+Space` و `Pause` / `Ctrl+Break` | تبدیل دستی متن انتخاب‌شده از طریق کلیپ‌بورد امن (`ClipboardSnapshot`)؛ در صورت خالی بودن انتخاب، تبدیل آخرین کلمه‌ی غیرتبدیل‌شده |
+| `Ctrl+Alt+P` | توقف موقت / از سرگیری (`Pause / Resume`) |
 | `Tab` (وقتی پاپ‌آپ فعال است) | پذیرش پیشنهاد دوحرفی با `CAS` تک‌برنده (`Alt+Tab` / `Ctrl+Tab` / `Shift+Tab` دست‌نخورده می‌مانند) |
 | `Esc` یا ادامه‌ی تایپ | بستن پاپ‌آپ `Tab` (TTL خودکار `3500 ms`) |
 | منوی tray → `Layout` | `Auto` / `ISIRI 9147` / `Legacy` |
@@ -70,7 +70,7 @@ cargo build --release -p app-tray
 - **هشدار SmartScreen:** باینری‌های بدون امضای دیجیتال (Digital Signature) ممکن است هشدار Windows Defender SmartScreen نشان دهند. قبل از اجرا، `SHA-256` فایل Release را بررسی کنید (امضای کد / انتشار Store در فاز ۳ برنامه است).
 - **Quirk اپلیکیشن‌ها:**
   - **Windows 11 Notepad (`RichEditD2DPT`):** به‌جای `EM_REPLACESEL` از پروفایل `notepad_d2d_pacing` (`40 ms` فاصله پس از پاک‌سازی + `1 ms` فاصله بین کاراکترها) استفاده می‌شود. Notepad کلاسیک (`Edit`) مسیر `EM_GETSEL`/`EM_SETSEL`/`EM_REPLACESEL` با `SMTO_ABORTIFHUNG = 150 ms` را می‌رود.
-  - **Chromium / Electron (`chrome.exe`, `msedge.exe`, `brave.exe`, Obsidian):** تکرار کاراکترهای مجاور (مثل `rr`) با شکافتن چانک و فاصله‌ی `3 ms` (`build_chromium_split_chunks`) و `drop_completion` ارسال می‌شود.
+  - **Chromium / Electron (`chrome.exe`, `msedge.exe`, `brave.exe`, `obsidian.exe`):** تکرار کاراکترهای مجاور (مثل `rr`) با شکافتن چانک و فاصله‌ی `3 ms` (`build_chromium_split_chunks`) و `drop_completion` (`VK_DELETE` پیش از `VK_BACK` هنگام نبود فاصله‌ی انتهایی) ارسال می‌شود.
   - **Microsoft Word (`winword.exe`):** `word_prepare_layout` پیش از تزریق متن، `WM_INPUTLANGCHANGEREQUEST` را می‌فرستد.
   - **VS Code / ترمینال‌ها (`wt.exe`, `code.exe`, `xterm-helper-textarea`):** `AutoFix` و پاپ‌آپ `Tab` غیرفعال هستند تا دستورات CLI مختل نشوند. برای تبدیل دستی انتخاب در VS Code باید فرمت کلیپ‌بورد `vscode-editor-data` (مخصوصاً حالت کپی کل خط بدون انتخاب `isFromEmptySelection: true`) در QA زنده بررسی شود.
   - **دیالوگ فایل (`#32770`):** مهلت `1000 ms` پس از باز شدن اعمال می‌شود و `AutoFix` روی آن غیرفعال است.
@@ -83,9 +83,9 @@ cargo build --release -p app-tray
 
 سه معیار جداگانه وجود دارند و نباید با هم اشتباه گرفته شوند:
 
-1. **`KeyGate::evaluate` (در `crates/platform-win`):** فقط تصمیم lock-free اتمی روی رویداد خام (`avg = 0.070 µs`, `p99 = 0.100 µs` در `200,000` تکرار Release؛ سقف `≤ 6.5 µs`). شامل سربار OS hook dispatch، `GetTickCount64()`، `try_send` به کانال، و `CallNextHookEx` نیست.
+1. **`KeyGate::evaluate` (در `crates/platform-win`):** فقط تصمیم lock-free اتمی روی رویداد خام (`avg = 0.074 µs`, `p99 = 0.100 µs` در `200,000` تکرار Release؛ سقف `≤ 6.5 µs`). شامل سربار OS hook dispatch، `GetTickCount64()`، `try_send` به کانال، و `CallNextHookEx` نیست.
 2. **Callback کامل `WH_KEYBOARD_LL`:** شامل `KeyGate::evaluate` به‌علاوه‌ی سربار ویندوز، خواندن `KBDLLHOOKSTRUCT`، `GetTickCount64()`، ارسال non-blocking روی `crossbeam_channel` و فراخوانی `CallNextHookEx`. هیچ I/O، UIA، `GetWindowTextW`، قفل `Mutex` یا تخصیص حافظه در آن وجود ندارد.
-3. **`akl bench --iters 200000` (آفلاین):** پایپ‌لاین تشخیص کلمه (`Detector::detect_events`: decode + normalizer + hard guards + lookup FST + supplement) روی ترد کارگر (`avg = 1.702 µs`, `p50 = 1.600 µs`, `p95 = 2.700 µs`, `p99 = 3.100 µs`؛ سقف `avg ≤ 6.5 µs` و `p99 ≤ 20.0 µs`).
+3. **`akl bench --iters 200000` (آفلاین):** پایپ‌لاین تشخیص کلمه (`Detector::detect_events`: decode + normalizer + hard guards + lookup FST + supplement) روی ترد کارگر (`avg = 1.760 µs`, `p50 = 1.700 µs`, `p95 = 2.900 µs`, `p99 = 3.300 µs`؛ سقف `avg ≤ 6.5 µs` و `p99 ≤ 20.0 µs`).
 
 ---
 
@@ -130,5 +130,5 @@ cargo build --release -p app-tray
   - بررسی تبدیل دستی `Ctrl+Shift+Space` روی یک **انتخاب واقعی** و یک **حالت بدون انتخاب** (`vscode-editor-data` با `isFromEmptySelection: true` نباید کل خط را اشتباهاً جایگزین کند!).
 - [ ] **8. Windows Terminal (`wt.exe`)**
   - تایپ دستورات دوحرفی و سه‌حرفی (`ls`, `cd`, `git`, `sdk`, `cfg`, `sghl`) بدون هیچ `AutoFix`، هیچ پاپ‌آپ `Tab` و هیچ هشدار کاذب `pwhint`.
-  - بررسی اینکه `Ctrl+Shift+Space` در صورت فشردن دستی فقط روی انتخاب واقعی کار می‌کند و `Pause`/`Ctrl+Alt+P` کل ابزار را متوقف/فعال می‌کند.
+  - بررسی اینکه `Ctrl+Shift+Space` یا `Pause` / `Ctrl+Break` در صورت فشردن دستی فقط روی انتخاب واقعی کار می‌کند و `Ctrl+Alt+P` کل ابزار را متوقف/فعال می‌کند.
 - [ ] **بررسی تکمیلی سیستم:** ری‌استارت `explorer.exe` (بازیابی آیکون tray با `TaskbarCreated`)، `AltGr+P` (نباید Pause بزند)، و `Log out / Shutdown` (`WM_QUERYENDSESSION`).

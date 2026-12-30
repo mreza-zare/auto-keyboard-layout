@@ -435,23 +435,33 @@ impl Phase1Engine {
         if selected.trim().is_empty() {
             return None;
         }
-        match active_lang {
+        let (target_lang, out) = match active_lang {
             Lang::En => {
-                let decoded = decode_physical_ascii(selected, fa_layout, cfg);
-                if decoded.fa_normalized.is_empty() {
-                    None
-                } else {
-                    Some((decoded.fa_normalized.clone(), Lang::Fa))
+                let mut out = String::with_capacity(selected.len() * 2);
+                let mut seg_start: Option<usize> = None;
+                for (idx, ch) in selected.char_indices() {
+                    if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+                        if let Some(start) = seg_start.take() {
+                            let decoded = decode_physical_ascii(&selected[start..idx], fa_layout, cfg);
+                            out.push_str(&decoded.fa_normalized);
+                        }
+                        out.push(ch);
+                    } else if seg_start.is_none() {
+                        seg_start = Some(idx);
+                    }
                 }
-            }
-            Lang::Fa => {
-                let converted = convert_fa_str_to_en(selected, fa_layout, cfg);
-                if converted.is_empty() {
-                    None
-                } else {
-                    Some((converted, Lang::En))
+                if let Some(start) = seg_start {
+                    let decoded = decode_physical_ascii(&selected[start..], fa_layout, cfg);
+                    out.push_str(&decoded.fa_normalized);
                 }
+                (Lang::Fa, out)
             }
+            Lang::Fa => (Lang::En, convert_fa_str_to_en(selected, fa_layout, cfg)),
+        };
+        if out.trim().is_empty() {
+            None
+        } else {
+            Some((out, target_lang))
         }
     }
 

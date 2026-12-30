@@ -1,9 +1,9 @@
 use crate::safety::{FocusSafetyState, PasswordFlag};
-use crossbeam_channel::{bounded, select, Sender};
+use crossbeam_channel::{bounded, select, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -12,6 +12,7 @@ use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
 
 const BOUNDS_QUEUE_CAP: usize = 4;
 const BOUNDS_TIMEOUT: Duration = Duration::from_millis(120);
+const PRE_DISPATCH_SETTLE_DELAY: Duration = Duration::from_millis(18);
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 const JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 const XTERM_CLASS: &str = "xterm-helper-textarea";
@@ -42,6 +43,7 @@ impl UiaWorkerHandle {
         let (bounds_tx, bounds_rx) = bounded::<BoundsRequest>(BOUNDS_QUEUE_CAP);
         let (done_tx, done_rx) = bounded::<()>(1);
 
+        let w_hwnd = Arc::clone(&latest_hwnd);
         let w_gen = Arc::clone(&latest_gen);
         let w_shutdown = Arc::clone(&shutdown);
 
@@ -76,8 +78,17 @@ impl UiaWorkerHandle {
 
                     let pending_gen = w_gen.load(Ordering::Acquire);
                     if pending_gen > last_processed_gen {
+                        let hwnd = w_hwnd.load(Ordering::Acquire);
                         if let Some(ref uia) = automation {
-                            check_focused_element(uia, &safety, pending_gen, &w_shutdown, &w_gen);
+                            check_focused_element(
+                                uia,
+                                &safety,
+                                hwnd,
+                                pending_gen,
+                                &w_shutdown,
+                                &w_gen,
+                                &wake_rx,
+                            );
                         }
                         // If UIA init failed or element query returned Err, state remains
                         // fail-closed `Pending` (protected, `pwhint` hidden).
@@ -158,13 +169,60 @@ impl Drop for UiaWorkerHandle {
     }
 }
 
+/// Waits up to `delay`, waking immediately if `shutdown` is set or `latest_gen` advances past
+/// `target_gen`. Ignores stale wakeup tokens left in `wake_rx` from `target_gen` itself.
+/// Returns `true` when interrupted (superseded or shutting down).
+fn wait_interruptible(
+    wake_rx: &Receiver<()>,
+    delay: Duration,
+    shutdown: &AtomicBool,
+    latest_gen: &AtomicU64,
+    target_gen: u64,
+) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
+        if shutdown.load(Ordering::Acquire) || latest_gen.load(Ordering::Acquire) != target_gen {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return shutdown.load(Ordering::Acquire)
+                || latest_gen.load(Ordering::Acquire) != target_gen;
+        };
+        match wake_rx.recv_timeout(remaining) {
+            Ok(()) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                return shutdown.load(Ordering::Acquire)
+                    || latest_gen.load(Ordering::Acquire) != target_gen;
+            }
+            Err(RecvTimeoutError::Disconnected) => return true,
+        }
+    }
+}
+
 fn check_focused_element(
     uia: &IUIAutomation,
     safety: &FocusSafetyState,
+    hwnd: isize,
     target_gen: u64,
     shutdown: &AtomicBool,
     latest_gen: &AtomicU64,
+    wake_rx: &Receiver<()>,
 ) {
+    // Pre-dispatch hook triggers (`WM_LBUTTONDOWN` / `Tab` / `Enter`) pass `hwnd == 0` before the
+    // target window has processed the focus change. Wait briefly via interruptible `recv_timeout`
+    // so an arriving `EVENT_OBJECT_FOCUS` / `EVENT_SYSTEM_FOREGROUND` supersedes immediately.
+    if hwnd == 0
+        && wait_interruptible(
+            wake_rx,
+            PRE_DISPATCH_SETTLE_DELAY,
+            shutdown,
+            latest_gen,
+            target_gen,
+        )
+    {
+        return;
+    }
+
     for attempt in 0..2u8 {
         if shutdown.load(Ordering::Acquire) || latest_gen.load(Ordering::Acquire) != target_gen {
             return;
@@ -180,8 +238,10 @@ fn check_focused_element(
                 return;
             }
             None if attempt == 0 => {
-                // Brief retry handles WinUI3/Electron focus-settlement races.
-                thread::sleep(RETRY_DELAY);
+                // Brief interruptible retry handles WinUI3/Electron focus-settlement races.
+                if wait_interruptible(wake_rx, RETRY_DELAY, shutdown, latest_gen, target_gen) {
+                    return;
+                }
             }
             None => {
                 // Leave fail-closed `Pending` so protected fields stay guarded without falsely
@@ -248,5 +308,45 @@ mod tests {
         let generation = safety.mark_pending_focus_change();
         handle.request_check(0, generation);
         drop(handle);
+    }
+
+    #[test]
+    fn test_wait_interruptible_wakes_immediately_on_gen_bump_and_ignores_stale_token() {
+        let (wake_tx, wake_rx) = bounded::<()>(1);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let latest_gen = Arc::new(AtomicU64::new(5));
+
+        // A stale wakeup token for the same generation must NOT cancel the settle window early.
+        let _ = wake_tx.try_send(());
+        let t0 = Instant::now();
+        let interrupted = wait_interruptible(
+            &wake_rx,
+            Duration::from_millis(20),
+            &shutdown,
+            &latest_gen,
+            5,
+        );
+        assert!(!interrupted);
+        assert!(t0.elapsed() >= Duration::from_millis(12));
+
+        // A newer generation arriving mid-wait wakes immediately instead of blocking 500 ms.
+        let gen_clone = Arc::clone(&latest_gen);
+        let tx_clone = wake_tx.clone();
+        let notifier = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            gen_clone.store(6, Ordering::Release);
+            let _ = tx_clone.try_send(());
+        });
+        let t1 = Instant::now();
+        let interrupted = wait_interruptible(
+            &wake_rx,
+            Duration::from_millis(500),
+            &shutdown,
+            &latest_gen,
+            5,
+        );
+        notifier.join().unwrap();
+        assert!(interrupted);
+        assert!(t1.elapsed() < Duration::from_millis(250));
     }
 }

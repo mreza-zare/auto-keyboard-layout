@@ -235,5 +235,13 @@ mod tests {
             reverse::convert_fa_str_to_en("ريال", PersianLayoutKind::Legacy, &cfg),
             "vdhg"
         );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("سلام\r\nخوب", PersianLayoutKind::Standard, &cfg),
+            "sghl\r\no,f"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en(" سلام\tخوب ", PersianLayoutKind::Standard, &cfg),
+            " sghl\to,f "
+        );
     }
 }

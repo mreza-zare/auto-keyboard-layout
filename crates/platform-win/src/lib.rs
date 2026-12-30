@@ -24,13 +24,14 @@ pub struct RawHookEvent {
     pub win: bool,
     pub alt_gr: bool,
     pub timestamp_ms: u64,
+    pub typed_seq: u64,
 }
 
 pub use caret::{filter_caret_rect, probe_caret, CaretRect};
 pub use clipboard::{
-    classify_clipboard_formats, convert_selection_via_clipboard, ClipboardGuardError,
-    ClipboardInjectCtx, ClipboardPolicy, CLIPBOARD_COPY_WAIT_MS, PASTE_SETTLE_MS,
-    TIMER_LATE_CLIP_MS,
+    classify_clipboard_formats, convert_selection_via_clipboard, is_vscode_empty_selection_payload,
+    ClipboardGuardError, ClipboardInjectCtx, ClipboardPolicy, CLIPBOARD_COPY_WAIT_MS,
+    PASTE_SETTLE_MS, TIMER_LATE_CLIP_MS,
 };
 pub use hook::{HookControlEvent, HookError, HookHandle};
 pub use inject::{

@@ -2,13 +2,14 @@ use crate::inject::{
     build_modifier_release_with_mask, inject_replacement, send_input_items, sleep_ms_high_res,
     tick_count_ms, InjectError, InputItem, ModifierState, OWN_KEY_TAG,
 };
+use crate::keygate::KeyGate;
 use crate::keymap_win::request_hkl;
 use crate::safety::FocusSafetyState;
 use crate::RawHookEvent;
 use core_types::{DeleteSpan, Lang};
 use crossbeam_channel::Receiver;
 use engine::{AppProfile, PENDING_LAYOUT_GRACE_MS};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
@@ -38,6 +39,7 @@ const CF_LOCALE: u32 = 16;
 const OPEN_CLIPBOARD_RETRIES: usize = 5;
 const OPEN_CLIPBOARD_RETRY_MS: u64 = 10;
 const MAX_CLIPBOARD_UTF16_UNITS: usize = 16 * 1024 * 1024;
+const MAX_VSCODE_EDITOR_DATA_BYTES: usize = 4096;
 const VK_C: u16 = b'C' as u16;
 const VK_V: u16 = b'V' as u16;
 
@@ -65,11 +67,9 @@ pub struct ClipboardInjectCtx<'a> {
     pub app: &'a AppProfile,
     pub en_hkl: isize,
     pub fa_hkl: isize,
-    pub typed_seq: &'a AtomicU64,
     pub expected_seq: u64,
-    pub is_injecting: &'a AtomicBool,
+    pub gate: &'a KeyGate,
     pub hold_rx: &'a Receiver<RawHookEvent>,
-    pub pending_self_switch_until_ms: Option<&'a AtomicU64>,
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -199,6 +199,65 @@ pub fn classify_clipboard_formats(
     } else {
         ClipboardPolicy::Empty
     }
+}
+
+/// Parses VS Code's `vscode-editor-data` JSON clipboard payload to distinguish an implicit
+/// whole-line copy (`"isFromEmptySelection": true`) from an explicit selection
+/// (`"isFromEmptySelection": false`).
+///
+/// Fail-closed: returns `true` on invalid UTF-8 or whenever `"isFromEmptySelection"` is `true`,
+/// missing, or malformed; returns `false` only when `"isFromEmptySelection"` is explicitly `false`.
+pub fn is_vscode_empty_selection_payload(bytes: &[u8]) -> bool {
+    let trimmed = match bytes.iter().position(|&b| b == 0) {
+        Some(pos) => &bytes[..pos],
+        None => bytes,
+    };
+    let Ok(text) = core::str::from_utf8(trimmed) else {
+        return true;
+    };
+    let key = "\"isFromEmptySelection\"";
+    let Some(idx) = text.find(key) else {
+        return true;
+    };
+    let rest = text[idx + key.len()..].trim_start();
+    let Some(after_colon) = rest.strip_prefix(':') else {
+        return true;
+    };
+    let value = after_colon.trim_start();
+    if let Some(after_false) = value.strip_prefix("false") {
+        let boundary = after_false
+            .bytes()
+            .next()
+            .is_none_or(|b| matches!(b, b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n'));
+        return !boundary;
+    }
+    true
+}
+
+fn read_format_bytes_from_open_clipboard(format_id: u32, max_bytes: usize) -> Option<Vec<u8>> {
+    // SAFETY: Caller holds an open clipboard via `ClipboardGuard`.
+    let handle = unsafe { GetClipboardData(format_id) }.ok()?;
+    let hglobal = HGLOBAL(handle.0);
+    if hglobal.0.is_null() {
+        return None;
+    }
+    // SAFETY: Clipboard owns `hglobal` until `CloseClipboard`; lock read-only, copy at most
+    // `max_bytes`, then unlock before returning.
+    let byte_len = unsafe { GlobalSize(hglobal) }.min(max_bytes);
+    if byte_len == 0 {
+        return None;
+    }
+    let ptr = unsafe { GlobalLock(hglobal) };
+    if ptr.is_null() {
+        return None;
+    }
+    let mut out = vec![0u8; byte_len];
+    unsafe {
+        let src = core::slice::from_raw_parts(ptr.cast::<u8>(), byte_len);
+        out.copy_from_slice(src);
+        let _ = GlobalUnlock(hglobal);
+    }
+    Some(out)
 }
 
 fn register_format(name: PCWSTR) -> u32 {
@@ -394,17 +453,27 @@ fn restore_snapshot(owner: Option<HWND>, snapshot: Option<&ClipboardTextBuf>, ex
     }
 }
 
+#[inline]
+pub(crate) fn fallback_delete_span(word: &str, trailing_space: bool) -> DeleteSpan {
+    let mut span = DeleteSpan::of(word);
+    if trailing_space {
+        span.utf16_len = span.utf16_len.saturating_add(1);
+        span.vk_back_count = span.vk_back_count.saturating_add(1);
+    }
+    span
+}
+
 fn run_fallback_last_word<F>(
     hwnd_focus: isize,
     hwnd_fg: isize,
-    fallback_last_word: Option<(&str, Lang)>,
+    fallback_last_word: Option<(&str, Lang, bool)>,
     inject_ctx: &ClipboardInjectCtx<'_>,
     convert: F,
 ) -> Result<(), ClipboardGuardError>
 where
     F: FnOnce(&str, Lang) -> Option<(String, Lang)>,
 {
-    let Some((word, lang)) = fallback_last_word else {
+    let Some((word, lang, trailing_space)) = fallback_last_word else {
         return Err(ClipboardGuardError::EmptySelection);
     };
     let Some((mut converted, target_lang)) = convert(word, lang) else {
@@ -414,22 +483,25 @@ where
         Lang::En => inject_ctx.en_hkl,
         Lang::Fa => inject_ctx.fa_hkl,
     };
+    let span = fallback_delete_span(word, trailing_space);
+    inject_ctx.gate.begin_inject(tick_count_ms());
     let res = inject_replacement(
         hwnd_focus,
         hwnd_fg,
-        DeleteSpan::of(word),
+        span,
         &converted,
-        false,
+        trailing_space,
         target_hkl,
         inject_ctx.app,
         ModifierState::default(),
-        inject_ctx.typed_seq,
+        inject_ctx.gate.typed_seq(),
         inject_ctx.expected_seq,
-        inject_ctx.is_injecting,
-        inject_ctx.pending_self_switch_until_ms,
+        inject_ctx.gate.is_injecting(),
+        Some(inject_ctx.gate.pending_self_switch_until_ms()),
         inject_ctx.hold_rx,
     )
     .map_err(ClipboardGuardError::Inject);
+    inject_ctx.gate.end_inject();
     converted.zeroize();
     res
 }
@@ -455,7 +527,7 @@ pub fn convert_selection_via_clipboard<F>(
     hwnd_fg: isize,
     safety: &FocusSafetyState,
     held_mods: ModifierState,
-    fallback_last_word: Option<(&str, Lang)>,
+    fallback_last_word: Option<(&str, Lang, bool)>,
     inject_ctx: &ClipboardInjectCtx<'_>,
     convert: F,
 ) -> Result<(), ClipboardGuardError>
@@ -465,6 +537,15 @@ where
     // 1. Fail-closed focus safety veto.
     if safety.is_protected() {
         return Err(ClipboardGuardError::ProtectedFocus);
+    }
+
+    let start_seq = inject_ctx.expected_seq;
+    let actual_seq = inject_ctx.gate.typed_seq().load(Ordering::Acquire);
+    if actual_seq != start_seq {
+        return Err(ClipboardGuardError::Inject(InjectError::AbortedStaleSeq {
+            expected: start_seq,
+            actual: actual_seq,
+        }));
     }
 
     let owner_window = MessageOnlyOwner::new();
@@ -500,7 +581,6 @@ where
     }
 
     // 5. Send Ctrl+C tagged OWN_KEY_TAG and wait up to 250 ms pumping QS_SENDMESSAGE.
-    let start_seq = inject_ctx.typed_seq.load(Ordering::Acquire);
     send_ctrl_key(VK_C).map_err(ClipboardGuardError::Inject)?;
     let copy_deadline = tick_count_ms().saturating_add(CLIPBOARD_COPY_WAIT_MS);
     pump_send_messages_until(copy_deadline, || {
@@ -515,12 +595,25 @@ where
     }
 
     // 6. Inspect the NEWLY copied clipboard for EditorLineCopy markers and read CF_UNICODETEXT.
+    //    `MSDEVLineSelect` is presence-based; `vscode-editor-data` parses `isFromEmptySelection`.
     let copied_buf = {
         let _guard = ClipboardGuard::open_with_retry(owner)?;
         let formats = enumerate_open_clipboard_formats();
-        if classify_clipboard_formats(&formats, msdev_line_id, vscode_editor_id)
-            == ClipboardPolicy::EditorLineCopy
-        {
+        let is_msdev_line = msdev_line_id != 0 && formats.contains(&msdev_line_id);
+        let is_vscode_empty = vscode_editor_id != 0
+            && formats.contains(&vscode_editor_id)
+            && match read_format_bytes_from_open_clipboard(
+                vscode_editor_id,
+                MAX_VSCODE_EDITOR_DATA_BYTES,
+            ) {
+                Some(mut bytes) => {
+                    let empty = is_vscode_empty_selection_payload(&bytes);
+                    bytes.zeroize();
+                    empty
+                }
+                None => true,
+            };
+        if is_msdev_line || is_vscode_empty {
             drop(_guard);
             restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
             return Err(ClipboardGuardError::EditorLineCopy);
@@ -538,7 +631,7 @@ where
         return run_fallback_last_word(hwnd_focus, hwnd_fg, fallback_last_word, inject_ctx, convert);
     }
 
-    let actual_seq = inject_ctx.typed_seq.load(Ordering::Acquire);
+    let actual_seq = inject_ctx.gate.typed_seq().load(Ordering::Acquire);
     if actual_seq != start_seq {
         drop(copied_buf);
         restore_snapshot(owner, snapshot.as_ref(), seq_after_copy);
@@ -599,7 +692,7 @@ where
         }
     };
 
-    let actual_seq = inject_ctx.typed_seq.load(Ordering::Acquire);
+    let actual_seq = inject_ctx.gate.typed_seq().load(Ordering::Acquire);
     if actual_seq != start_seq {
         restore_snapshot(owner, snapshot.as_ref(), seq_written);
         return Err(ClipboardGuardError::Inject(InjectError::AbortedStaleSeq {
@@ -639,10 +732,11 @@ where
         Lang::Fa => inject_ctx.fa_hkl,
     };
     if target_hkl != 0 {
-        if let Some(slot) = inject_ctx.pending_self_switch_until_ms {
-            let deadline = tick_count_ms().saturating_add(PENDING_LAYOUT_GRACE_MS);
-            slot.fetch_max(deadline, Ordering::AcqRel);
-        }
+        let deadline = tick_count_ms().saturating_add(PENDING_LAYOUT_GRACE_MS);
+        inject_ctx
+            .gate
+            .pending_self_switch_until_ms()
+            .fetch_max(deadline, Ordering::AcqRel);
         let _ = request_hkl(hwnd_focus, hwnd_fg, target_hkl);
     }
 
@@ -720,5 +814,70 @@ mod tests {
                 "expected HasRichFormats for format id {rich:#x}"
             );
         }
+    }
+
+    #[test]
+    fn test_vscode_empty_selection_payload_parses_boolean_and_fails_closed() {
+        assert!(!is_vscode_empty_selection_payload(
+            br#"{"version":1,"isFromEmptySelection":false}"#
+        ));
+        assert!(!is_vscode_empty_selection_payload(
+            b"{\"version\":1,\"isFromEmptySelection\" : false , \"mode\":\"rust\"}\0"
+        ));
+        assert!(is_vscode_empty_selection_payload(
+            br#"{"isFromEmptySelection": true}"#
+        ));
+        assert!(is_vscode_empty_selection_payload(
+            br#"{"version":1,"isFromEmptySelection":true,"multicursorText":null}"#
+        ));
+        assert!(is_vscode_empty_selection_payload(&[0xFF, 0xFE, 0x00]));
+        assert!(is_vscode_empty_selection_payload(br#"{"version":1}"#));
+        assert!(is_vscode_empty_selection_payload(
+            br#"{"isFromEmptySelection":falsehood}"#
+        ));
+    }
+
+    #[test]
+    fn test_fallback_delete_span_and_stale_seq_clears_inject_flag() {
+        assert_eq!(fallback_delete_span("of", false), DeleteSpan::of("of"));
+        assert_eq!(fallback_delete_span("of", true), DeleteSpan::of("of "));
+        assert_eq!(
+            fallback_delete_span("ب\u{200c}", true),
+            DeleteSpan {
+                utf16_len: 3,
+                vk_back_count: 3,
+            }
+        );
+
+        let gate = KeyGate::new(core_types::HotkeyConfig::default());
+        gate.typed_seq().store(5, Ordering::Release);
+        let (_hold_tx, hold_rx) = crossbeam_channel::bounded::<RawHookEvent>(8);
+        let app = AppProfile::for_kind(engine::AppKind::Standard);
+        let ctx = ClipboardInjectCtx {
+            app: &app,
+            en_hkl: 0,
+            fa_hkl: 0,
+            expected_seq: 4,
+            gate: &gate,
+            hold_rx: &hold_rx,
+        };
+        let err = run_fallback_last_word(
+            0,
+            0,
+            Some(("of", Lang::En, true)),
+            &ctx,
+            |_, _| Some(("خب".to_owned(), Lang::Fa)),
+        );
+        assert_eq!(
+            err,
+            Err(ClipboardGuardError::Inject(InjectError::AbortedStaleSeq {
+                expected: 4,
+                actual: 5,
+            }))
+        );
+        assert!(
+            !gate.is_injecting().load(Ordering::Acquire),
+            "run_fallback_last_word must call gate.end_inject() even on early abort"
+        );
     }
 }

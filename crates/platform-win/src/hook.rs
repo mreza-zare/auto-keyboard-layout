@@ -19,12 +19,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN,
 };
 
+const VK_TAB: u32 = 0x09;
+const VK_RETURN: u32 = 0x0D;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookControlEvent {
-    TabAccepted { timestamp_ms: u64 },
-    Hotkey { kind: HotkeyKind, timestamp_ms: u64 },
+    TabAccepted { timestamp_ms: u64, typed_seq: u64 },
+    Hotkey { kind: HotkeyKind, timestamp_ms: u64, typed_seq: u64 },
     ManualSwitch { timestamp_ms: u64 },
     MouseClick { generation: u64, timestamp_ms: u64 },
+}
+
+/// Returns `true` when a key-down on `Tab` or `Enter` may move focus to another control (e.g. a
+/// password field) and must invalidate `FocusSafetyState` + trigger an async UIA re-check.
+#[inline]
+pub(crate) fn should_invalidate_focus_on_key(
+    vk: u32,
+    is_key_down: bool,
+    decision: &GateDecision,
+) -> bool {
+    is_key_down
+        && matches!(vk, VK_TAB | VK_RETURN)
+        && !matches!(decision, GateDecision::IgnoreOwn | GateDecision::ConsumeTabAccept)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +262,11 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
         now_ms,
     );
 
+    if should_invalidate_focus_on_key(kb.vkCode, is_key_down, &decision) {
+        let generation = ctx.safety.mark_pending_focus_change();
+        ctx.uia.request_check(0, generation);
+    }
+
     match decision {
         GateDecision::IgnoreOwn | GateDecision::PassThrough => {
             unsafe { CallNextHookEx(None, n_code, w_param, l_param) }
@@ -267,9 +288,10 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
         }
         GateDecision::ConsumeTabAccept => {
             if is_key_down {
-                let _ = ctx
-                    .ctrl_tx
-                    .try_send(HookControlEvent::TabAccepted { timestamp_ms: now_ms });
+                let _ = ctx.ctrl_tx.try_send(HookControlEvent::TabAccepted {
+                    timestamp_ms: now_ms,
+                    typed_seq: ctx.gate.current_typed_seq(),
+                });
             }
             LRESULT(1)
         }
@@ -277,6 +299,7 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
             let _ = ctx.ctrl_tx.try_send(HookControlEvent::Hotkey {
                 kind,
                 timestamp_ms: now_ms,
+                typed_seq: ctx.gate.current_typed_seq(),
             });
             LRESULT(1)
         }
@@ -333,5 +356,77 @@ mod tests {
         let handle = HookHandle::start(gate, safety, uia, tx, hold_tx, ctrl_tx)
             .expect("HookHandle should install both WH_KEYBOARD_LL and WH_MOUSE_LL cleanly");
         drop(handle);
+    }
+
+    #[test]
+    fn test_should_invalidate_focus_on_tab_and_enter_key_down() {
+        let dummy_ev = RawHookEvent {
+            vk: VK_TAB,
+            scan: 0x0F,
+            flags: 0,
+            is_key_down: true,
+            shift: false,
+            caps_lock: false,
+            ctrl: false,
+            alt: false,
+            win: false,
+            alt_gr: false,
+            timestamp_ms: 1,
+            typed_seq: 1,
+        };
+        // Plain Tab, Shift+Tab (PassThrough), and Enter key-downs invalidate focus safety.
+        assert!(should_invalidate_focus_on_key(
+            VK_TAB,
+            true,
+            &GateDecision::ForwardAndEnqueue(dummy_ev)
+        ));
+        assert!(should_invalidate_focus_on_key(
+            VK_TAB,
+            true,
+            &GateDecision::PassThrough
+        ));
+        assert!(should_invalidate_focus_on_key(
+            VK_RETURN,
+            true,
+            &GateDecision::ForwardAndEnqueue(RawHookEvent {
+                vk: VK_RETURN,
+                ..dummy_ev
+            })
+        ));
+
+        // IgnoreOwn, ConsumeTabAccept, key-up, and ordinary letter keys must NOT invalidate.
+        assert!(!should_invalidate_focus_on_key(
+            VK_TAB,
+            true,
+            &GateDecision::IgnoreOwn
+        ));
+        assert!(!should_invalidate_focus_on_key(
+            VK_RETURN,
+            true,
+            &GateDecision::IgnoreOwn
+        ));
+        assert!(!should_invalidate_focus_on_key(
+            VK_TAB,
+            true,
+            &GateDecision::ConsumeTabAccept
+        ));
+        assert!(!should_invalidate_focus_on_key(
+            VK_TAB,
+            false,
+            &GateDecision::PassThrough
+        ));
+        assert!(!should_invalidate_focus_on_key(
+            VK_RETURN,
+            false,
+            &GateDecision::PassThrough
+        ));
+        assert!(!should_invalidate_focus_on_key(
+            0x41,
+            true,
+            &GateDecision::ForwardAndEnqueue(RawHookEvent {
+                vk: 0x41,
+                ..dummy_ev
+            })
+        ));
     }
 }

@@ -353,6 +353,22 @@ fn handle_foreground(ctx: &mut WinEventCtx, hwnd_fg: isize) {
     }
 }
 
+/// Updates `(last_focus_hwnd, last_focus_class)` on `EVENT_OBJECT_FOCUS`.
+/// When `hwnd_focus == 0` (windowless UIA focus change inside the foreground window), keeps the
+/// previously known focus HWND and class intact (e.g. `RichEditD2DPT`) so it is never overwritten
+/// with the top-level frame class (e.g. `"Notepad"`).
+fn update_focus_class_tracking(
+    last_focus_hwnd: &mut isize,
+    last_focus_class: &mut String,
+    hwnd_focus: isize,
+    query_class: impl FnOnce(isize) -> String,
+) {
+    if hwnd_focus != 0 {
+        *last_focus_hwnd = hwnd_focus;
+        *last_focus_class = query_class(hwnd_focus);
+    }
+}
+
 fn handle_focus(ctx: &mut WinEventCtx, hwnd_focus: isize) {
     let fg = ctx.fg_hwnd;
     if fg == 0 {
@@ -368,9 +384,12 @@ fn handle_focus(ctx: &mut WinEventCtx, hwnd_focus: isize) {
     let generation = ctx.safety.mark_pending_focus_change();
     ctx.uia.request_check(check_hwnd, generation);
 
-    let focus_class = query_class_name(check_hwnd);
-    ctx.last_focus_hwnd = check_hwnd;
-    ctx.last_focus_class = focus_class;
+    update_focus_class_tracking(
+        &mut ctx.last_focus_hwnd,
+        &mut ctx.last_focus_class,
+        hwnd_focus,
+        query_class_name,
+    );
     let class_name = effective_class(&ctx.last_fg_class, &ctx.last_focus_class).to_owned();
 
     let title_in_ram = query_title_in_ram(fg);
@@ -578,5 +597,30 @@ mod tests {
         let guard = WinEventGuard::start(safety, uia, extra, recent, |_snapshot| {})
             .expect("WinEventGuard should start and install hooks");
         drop(guard);
+    }
+
+    #[test]
+    fn test_windowless_focus_preserves_richedit_class() {
+        let mut last_focus_hwnd: isize = 0x1234;
+        let mut last_focus_class = "RichEditD2DPT".to_owned();
+
+        // Windowless EVENT_OBJECT_FOCUS (hwnd_focus == 0) must NOT overwrite RichEditD2DPT.
+        update_focus_class_tracking(&mut last_focus_hwnd, &mut last_focus_class, 0, |_| {
+            "Notepad".to_owned()
+        });
+        assert_eq!(last_focus_hwnd, 0x1234);
+        assert_eq!(last_focus_class, "RichEditD2DPT");
+        let eff = effective_class("Notepad", &last_focus_class);
+        assert_eq!(
+            classify_process_and_window("notepad.exe", eff, "Untitled", false, &[]).kind,
+            AppKind::NotepadWin11
+        );
+
+        // Non-zero hwnd_focus updates both HWND and class normally.
+        update_focus_class_tracking(&mut last_focus_hwnd, &mut last_focus_class, 0x5678, |_| {
+            "Edit".to_owned()
+        });
+        assert_eq!(last_focus_hwnd, 0x5678);
+        assert_eq!(last_focus_class, "Edit");
     }
 }
