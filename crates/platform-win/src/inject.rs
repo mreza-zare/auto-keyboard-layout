@@ -1,0 +1,981 @@
+use crate::keymap_win::request_hkl;
+use crate::RawHookEvent;
+use core::ffi::c_void;
+use core_types::DeleteSpan;
+use crossbeam_channel::Receiver;
+use engine::{AppProfile, PENDING_LAYOUT_GRACE_MS};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::{
+    CreateWaitableTimerExW, CreateWaitableTimerW, SetWaitableTimer, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_DELETE,
+    VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+use zeroize::Zeroize;
+
+pub const OWN_KEY_TAG: usize = 0x414B_4C01;
+pub const REPLAYED_KEY_TAG: usize = 0x414B_4C02;
+pub const VK_MENU_MASK: u16 = 0xE8;
+pub const NOTEPAD_DELETE_GAP_MS: u64 = 40;
+pub const NOTEPAD_CHAR_PACE_MS: u64 = 1;
+pub const CHROMIUM_CHUNK_GAP_MS: u64 = 3;
+pub const SMTO_ABORTIFHUNG_MS: u32 = 150;
+
+const EM_GETSEL: u32 = 0x00B0;
+const EM_SETSEL: u32 = 0x00B1;
+const EM_REPLACESEL: u32 = 0x00C2;
+const LLKHF_EXTENDED_FLAG: u32 = 0x01;
+const TIMER_DESIRED_ACCESS: u32 = 0x0002 | 0x0010_0000; // TIMER_MODIFY_STATE | SYNCHRONIZE
+const MAX_REPLAY_BATCH: usize = 64;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModifierState {
+    pub lctrl: bool,
+    pub rctrl: bool,
+    pub lshift: bool,
+    pub rshift: bool,
+    pub lalt: bool,
+    pub ralt: bool,
+    pub lwin: bool,
+    pub rwin: bool,
+}
+
+impl ModifierState {
+    #[inline]
+    pub fn any(&self) -> bool {
+        self.lctrl
+            || self.rctrl
+            || self.lshift
+            || self.rshift
+            || self.lalt
+            || self.ralt
+            || self.lwin
+            || self.rwin
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputItem {
+    VirtualKey {
+        vk: u16,
+        scan: u16,
+        key_up: bool,
+        extended: bool,
+        extra_info: usize,
+    },
+    Unicode {
+        unit: u16,
+        key_up: bool,
+        extra_info: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputBatch {
+    pub items: Vec<InputItem>,
+    pub delay_after_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InjectError {
+    AbortedStaleSeq {
+        expected: u64,
+        actual: u64,
+    },
+    SendInputMismatch {
+        expected: usize,
+        sent: usize,
+        win32_err: u32,
+    },
+    EmReplaceFailed,
+    InvalidTargetWindow,
+}
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: `self.0` is an owned Win32 kernel handle closed exactly once on Drop.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn tick_count_ms() -> u64 {
+    // SAFETY: `GetTickCount64` takes no arguments and is monotonic and wrap-free.
+    unsafe { GetTickCount64() }
+}
+
+#[inline]
+pub(crate) fn vk_is_extended(vk: u16) -> bool {
+    matches!(
+        vk,
+        x if x == VK_RCONTROL.0
+            || x == VK_RMENU.0
+            || x == VK_LWIN.0
+            || x == VK_RWIN.0
+            || x == VK_DELETE.0
+            || x == VK_INSERT.0
+            || x == VK_HOME.0
+            || x == VK_END.0
+            || x == VK_PRIOR.0
+            || x == VK_NEXT.0
+            || x == VK_LEFT.0
+            || x == VK_RIGHT.0
+            || x == VK_UP.0
+            || x == VK_DOWN.0
+    )
+}
+
+/// Splits `text` between adjacent identical Unicode scalars so Chromium/Blink/Slate do not
+/// coalesce or drop repeated characters (e.g. `rr -> r`) inside a single `SendInput` call.
+pub fn build_chromium_split_chunks(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut chunk_start = 0;
+    let mut prev: Option<char> = None;
+
+    for (idx, ch) in text.char_indices() {
+        if prev == Some(ch) {
+            chunks.push(&text[chunk_start..idx]);
+            chunk_start = idx;
+        }
+        prev = Some(ch);
+    }
+    chunks.push(&text[chunk_start..]);
+    chunks
+}
+
+/// Emits `VK_MENU_MASK` (0xE8) down+up tagged `OWN_KEY_TAG` before releasing any held modifiers
+/// so Windows does not interpret the release as an `Alt+Shift` / `Ctrl+Shift` switch or menu
+/// activation.
+pub fn build_modifier_release_with_mask(held: ModifierState) -> Vec<InputItem> {
+    if !held.any() {
+        return Vec::new();
+    }
+
+    let mut items = Vec::with_capacity(10);
+    items.push(InputItem::VirtualKey {
+        vk: VK_MENU_MASK,
+        scan: 0,
+        key_up: false,
+        extended: false,
+        extra_info: OWN_KEY_TAG,
+    });
+    items.push(InputItem::VirtualKey {
+        vk: VK_MENU_MASK,
+        scan: 0,
+        key_up: true,
+        extended: false,
+        extra_info: OWN_KEY_TAG,
+    });
+
+    // Note: `VK_RSHIFT` is intentionally non-extended in Win32 hardware scan codes (extended bit 0),
+    // while `VK_RCONTROL`, `VK_RMENU`, `VK_LWIN`, and `VK_RWIN` require `KEYEVENTF_EXTENDEDKEY`.
+    let candidates = [
+        (held.lctrl, VK_LCONTROL.0),
+        (held.rctrl, VK_RCONTROL.0),
+        (held.lshift, VK_LSHIFT.0),
+        (held.rshift, VK_RSHIFT.0),
+        (held.lalt, VK_LMENU.0),
+        (held.ralt, VK_RMENU.0),
+        (held.lwin, VK_LWIN.0),
+        (held.rwin, VK_RWIN.0),
+    ];
+    for (is_held, vk) in candidates {
+        if is_held {
+            items.push(InputItem::VirtualKey {
+                vk,
+                scan: 0,
+                key_up: true,
+                extended: vk_is_extended(vk),
+                extra_info: OWN_KEY_TAG,
+            });
+        }
+    }
+    items
+}
+
+fn push_char_unicode_items(items: &mut Vec<InputItem>, ch: char) {
+    let mut units = [0u16; 2];
+    let encoded = ch.encode_utf16(&mut units);
+    // Emit both key-downs before key-ups so non-BMP surrogate pairs stay unambiguously paired
+    // within a single `SendInput` batch.
+    for &unit in encoded.iter() {
+        items.push(InputItem::Unicode {
+            unit,
+            key_up: false,
+            extra_info: OWN_KEY_TAG,
+        });
+    }
+    for &unit in encoded.iter() {
+        items.push(InputItem::Unicode {
+            unit,
+            key_up: true,
+            extra_info: OWN_KEY_TAG,
+        });
+    }
+}
+
+/// Builds ordered `SendInput` batches honoring `span.vk_back_count`, modifier masking,
+/// Win11 Notepad `RichEditD2DPT` delete gap + single-scalar Unicode pacing, and Chromium
+/// repeated-character chunk splitting. Never emits RTL `Shift+Left`.
+pub fn build_send_input_batches(
+    span: DeleteSpan,
+    text: &str,
+    trailing_space: bool,
+    held_mods: ModifierState,
+    app: &AppProfile,
+) -> Vec<InputBatch> {
+    let mut batches = Vec::new();
+
+    let mod_release = build_modifier_release_with_mask(held_mods);
+    if !mod_release.is_empty() {
+        batches.push(InputBatch {
+            items: mod_release,
+            delay_after_ms: 0,
+        });
+    }
+
+    if span.vk_back_count > 0 {
+        let mut del_items = Vec::with_capacity(span.vk_back_count * 2);
+        for _ in 0..span.vk_back_count {
+            del_items.push(InputItem::VirtualKey {
+                vk: VK_BACK.0,
+                scan: 0,
+                key_up: false,
+                extended: false,
+                extra_info: OWN_KEY_TAG,
+            });
+            del_items.push(InputItem::VirtualKey {
+                vk: VK_BACK.0,
+                scan: 0,
+                key_up: true,
+                extended: false,
+                extra_info: OWN_KEY_TAG,
+            });
+        }
+        batches.push(InputBatch {
+            items: del_items,
+            delay_after_ms: if app.notepad_d2d_pacing {
+                NOTEPAD_DELETE_GAP_MS
+            } else {
+                0
+            },
+        });
+    }
+
+    if app.notepad_d2d_pacing {
+        let start_idx = batches.len();
+        for ch in text.chars() {
+            let mut items = Vec::with_capacity(4);
+            push_char_unicode_items(&mut items, ch);
+            batches.push(InputBatch {
+                items,
+                delay_after_ms: NOTEPAD_CHAR_PACE_MS,
+            });
+        }
+        if trailing_space {
+            let mut items = Vec::with_capacity(2);
+            push_char_unicode_items(&mut items, ' ');
+            batches.push(InputBatch {
+                items,
+                delay_after_ms: 0,
+            });
+        }
+        if batches.len() > start_idx {
+            if let Some(last) = batches.last_mut() {
+                last.delay_after_ms = 0;
+            }
+        }
+    } else if app.split_chromium_repeats {
+        let start_idx = batches.len();
+        let chunks = build_chromium_split_chunks(text);
+        let append_space_to_last = trailing_space && !chunks.is_empty() && !text.ends_with(' ');
+
+        for (i, chunk) in chunks.iter().enumerate() {
+            let mut items = Vec::with_capacity(chunk.len() * 2 + 2);
+            for ch in chunk.chars() {
+                push_char_unicode_items(&mut items, ch);
+            }
+            if append_space_to_last && i + 1 == chunks.len() {
+                push_char_unicode_items(&mut items, ' ');
+            }
+            batches.push(InputBatch {
+                items,
+                delay_after_ms: CHROMIUM_CHUNK_GAP_MS,
+            });
+        }
+
+        if trailing_space && !append_space_to_last {
+            let mut items = Vec::with_capacity(2);
+            push_char_unicode_items(&mut items, ' ');
+            batches.push(InputBatch {
+                items,
+                delay_after_ms: 0,
+            });
+        }
+
+        if batches.len() > start_idx {
+            if let Some(last) = batches.last_mut() {
+                last.delay_after_ms = 0;
+            }
+        }
+    } else if !text.is_empty() || trailing_space {
+        let mut items = Vec::with_capacity(text.len() * 2 + 2);
+        for ch in text.chars() {
+            push_char_unicode_items(&mut items, ch);
+        }
+        if trailing_space {
+            push_char_unicode_items(&mut items, ' ');
+        }
+        batches.push(InputBatch {
+            items,
+            delay_after_ms: 0,
+        });
+    }
+
+    batches
+}
+
+/// Converts a held `RawHookEvent` into a replay `InputItem` tagged `REPLAYED_KEY_TAG`.
+pub fn raw_hook_event_to_input_item(ev: RawHookEvent) -> InputItem {
+    let extended = (ev.flags & LLKHF_EXTENDED_FLAG) != 0 || vk_is_extended(ev.vk as u16);
+    InputItem::VirtualKey {
+        vk: ev.vk as u16,
+        scan: ev.scan as u16,
+        key_up: !ev.is_key_down,
+        extended,
+        extra_info: REPLAYED_KEY_TAG,
+    }
+}
+
+fn to_win32_input(item: InputItem) -> INPUT {
+    let ki = match item {
+        InputItem::VirtualKey {
+            vk,
+            scan,
+            key_up,
+            extended,
+            extra_info,
+        } => {
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if key_up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            if extended {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra_info,
+            }
+        }
+        InputItem::Unicode {
+            unit,
+            key_up,
+            extra_info,
+        } => {
+            let mut flags = KEYEVENTF_UNICODE;
+            if key_up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra_info,
+            }
+        }
+    };
+
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki },
+    }
+}
+
+pub(crate) fn send_input_items(items: &[InputItem]) -> Result<(), InjectError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut inputs: Vec<INPUT> = items.iter().copied().map(to_win32_input).collect();
+    // SAFETY: `inputs` is a contiguous slice of initialized `INPUT` structs with exact `cbSize`.
+    let sent = unsafe { SendInput(&inputs, core::mem::size_of::<INPUT>() as i32) } as usize;
+    let err = if sent != inputs.len() {
+        // SAFETY: `GetLastError` reads the calling thread's last-error slot immediately.
+        unsafe { GetLastError().0 }
+    } else {
+        0
+    };
+    // Scrub code units/scan codes from the temporary heap buffer before freeing.
+    for input in &mut inputs {
+        input.Anonymous.ki.wScan = 0;
+        input.Anonymous.ki.wVk = VIRTUAL_KEY(0);
+    }
+    if sent != inputs.len() {
+        return Err(InjectError::SendInputMismatch {
+            expected: inputs.len(),
+            sent,
+            win32_err: err,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn sleep_ms_high_res(ms: u64) {
+    if ms == 0 {
+        return;
+    }
+    // SAFETY: Prefer high-resolution waitable timer (Win10 1803+) and fall back to standard
+    // waitable timer on older Win10 1607+ builds.
+    let timer = unsafe {
+        CreateWaitableTimerExW(
+            None,
+            None,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_DESIRED_ACCESS,
+        )
+        .or_else(|_| CreateWaitableTimerW(None, false, None))
+    };
+    let Ok(handle) = timer else {
+        std::thread::sleep(Duration::from_millis(ms));
+        return;
+    };
+    let _timer_guard = OwnedHandle(handle);
+
+    let due_time: i64 = -(ms.min(60_000) as i64 * 10_000);
+    // SAFETY: `due_time` is a valid stack slot expressing relative 100 ns intervals.
+    let armed = unsafe { SetWaitableTimer(handle, &due_time, 0, None, None, false) };
+    if armed.is_err() {
+        std::thread::sleep(Duration::from_millis(ms));
+        return;
+    }
+    let timeout_ms = ms.saturating_add(50).min(500) as u32;
+    // SAFETY: `handle` is an owned waitable timer handle alive for the entire wait.
+    unsafe {
+        let _ = WaitForSingleObject(handle, timeout_ms);
+    }
+}
+
+fn mark_pending_and_request_hkl(
+    hwnd_focus: isize,
+    hwnd_fg: isize,
+    target_hkl: isize,
+    pending_self_switch_until_ms: Option<&AtomicU64>,
+) {
+    if target_hkl == 0 {
+        return;
+    }
+    if let Some(slot) = pending_self_switch_until_ms {
+        let deadline = tick_count_ms().saturating_add(PENDING_LAYOUT_GRACE_MS);
+        slot.fetch_max(deadline, Ordering::AcqRel);
+    }
+    let _ = request_hkl(hwnd_focus, hwnd_fg, target_hkl);
+}
+
+enum EmOutcome {
+    Replaced,
+    Unsupported,
+    Failed,
+}
+
+fn try_em_replace(
+    hwnd_focus: isize,
+    span: DeleteSpan,
+    text: &str,
+    trailing_space: bool,
+) -> EmOutcome {
+    let hwnd = HWND(hwnd_focus as *mut c_void);
+    let mut sel_start: u32 = 0;
+    let mut sel_end: u32 = 0;
+    let mut msg_result: usize = 0;
+
+    // SAFETY: `SendMessageTimeoutW` with `SMTO_ABORTIFHUNG` never blocks indefinitely on hung UI
+    // threads; `sel_start` and `sel_end` are valid writable `u32` stack slots.
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            EM_GETSEL,
+            WPARAM((&mut sel_start as *mut u32) as usize),
+            LPARAM((&mut sel_end as *mut u32) as isize),
+            SMTO_ABORTIFHUNG,
+            SMTO_ABORTIFHUNG_MS,
+            Some(&mut msg_result),
+        )
+    };
+    if ok.0 == 0 {
+        return EmOutcome::Unsupported;
+    }
+    // Non-Edit controls may echo success with (0, 0) while we expect typed text behind caret.
+    if sel_start == 0 && sel_end == 0 && span.utf16_len > 0 {
+        return EmOutcome::Unsupported;
+    }
+    if sel_start != sel_end || (sel_end as usize) < span.utf16_len {
+        return EmOutcome::Failed;
+    }
+
+    let replace_start = sel_end - span.utf16_len as u32;
+    let mut set_result: usize = 0;
+    // SAFETY: Non-blocking `SendMessageTimeoutW` with `SMTO_ABORTIFHUNG`.
+    let set_ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            EM_SETSEL,
+            WPARAM(replace_start as usize),
+            LPARAM(sel_end as isize),
+            SMTO_ABORTIFHUNG,
+            SMTO_ABORTIFHUNG_MS,
+            Some(&mut set_result),
+        )
+    };
+    if set_ok.0 == 0 {
+        return EmOutcome::Failed;
+    }
+
+    let mut replacement: Vec<u16> = text.encode_utf16().collect();
+    if trailing_space {
+        replacement.push(b' ' as u16);
+    }
+    replacement.push(0);
+
+    let mut rep_result: usize = 0;
+    // SAFETY: `replacement` is NUL-terminated UTF-16 and stays alive for the synchronous timeout
+    // call (`SMTO_ABORTIFHUNG`). Zeroized immediately after the call returns.
+    let rep_ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            EM_REPLACESEL,
+            WPARAM(1),
+            LPARAM(replacement.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            SMTO_ABORTIFHUNG_MS,
+            Some(&mut rep_result),
+        )
+    };
+    replacement.zeroize();
+
+    if rep_ok.0 == 0 {
+        EmOutcome::Failed
+    } else {
+        EmOutcome::Replaced
+    }
+}
+
+fn drain_and_replay_held(hold_rx: &Receiver<RawHookEvent>) -> Result<(), InjectError> {
+    let mut items = Vec::new();
+    for ev in hold_rx.try_iter().take(MAX_REPLAY_BATCH) {
+        items.push(raw_hook_event_to_input_item(ev));
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    send_input_items(&items)
+}
+
+struct InjectGuard<'a> {
+    is_injecting: &'a AtomicBool,
+    hold_rx: &'a Receiver<RawHookEvent>,
+    finished: bool,
+}
+
+impl<'a> InjectGuard<'a> {
+    fn acquire(is_injecting: &'a AtomicBool, hold_rx: &'a Receiver<RawHookEvent>) -> Self {
+        is_injecting.store(true, Ordering::Release);
+        Self {
+            is_injecting,
+            hold_rx,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) -> Result<(), InjectError> {
+        self.finished = true;
+        self.is_injecting.store(false, Ordering::Release);
+        drain_and_replay_held(self.hold_rx)
+    }
+}
+
+impl Drop for InjectGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.is_injecting.store(false, Ordering::Release);
+            let _ = drain_and_replay_held(self.hold_rx);
+        }
+    }
+}
+
+/// Replaces `span` with `text` (+ optional trailing space) safely:
+/// 1. Aborts cleanly before deleting anything if `typed_seq != expected_seq`.
+/// 2. Raises `is_injecting` (RAII-guarded) so incoming real keys are held in `hold_rx`.
+/// 3. Uses `EM_GETSEL`/`EM_SETSEL`/`EM_REPLACESEL` (`SMTO_ABORTIFHUNG = 150 ms`) when enabled,
+///    otherwise paced `SendInput` batches with high-res waitable timer and count verification.
+/// 4. Updates `pending_self_switch_until_ms` before calling `request_hkl`.
+/// 5. Lowers `is_injecting` and replays held keys tagged `REPLAYED_KEY_TAG`.
+#[allow(clippy::too_many_arguments)]
+pub fn inject_replacement(
+    hwnd_focus: isize,
+    hwnd_fg: isize,
+    span: DeleteSpan,
+    text: &str,
+    trailing_space: bool,
+    target_hkl: isize,
+    app: &AppProfile,
+    held_mods: ModifierState,
+    typed_seq: &AtomicU64,
+    expected_seq: u64,
+    is_injecting: &AtomicBool,
+    pending_self_switch_until_ms: Option<&AtomicU64>,
+    hold_rx: &Receiver<RawHookEvent>,
+) -> Result<(), InjectError> {
+    let actual_seq = typed_seq.load(Ordering::Acquire);
+    if actual_seq != expected_seq {
+        return Err(InjectError::AbortedStaleSeq {
+            expected: expected_seq,
+            actual: actual_seq,
+        });
+    }
+    if hwnd_focus == 0 && hwnd_fg == 0 {
+        return Err(InjectError::InvalidTargetWindow);
+    }
+
+    let guard = InjectGuard::acquire(is_injecting, hold_rx);
+
+    if app.word_prepare_layout {
+        mark_pending_and_request_hkl(hwnd_focus, hwnd_fg, target_hkl, pending_self_switch_until_ms);
+    }
+
+    let mut remaining_mods = held_mods;
+    if app.use_em_replace && hwnd_focus != 0 {
+        if remaining_mods.any() {
+            let release = build_modifier_release_with_mask(remaining_mods);
+            send_input_items(&release)?;
+            remaining_mods = ModifierState::default();
+        }
+        match try_em_replace(hwnd_focus, span, text, trailing_space) {
+            EmOutcome::Replaced => {
+                if !app.word_prepare_layout {
+                    mark_pending_and_request_hkl(
+                        hwnd_focus,
+                        hwnd_fg,
+                        target_hkl,
+                        pending_self_switch_until_ms,
+                    );
+                }
+                return guard.finish();
+            }
+            EmOutcome::Failed => return Err(InjectError::EmReplaceFailed),
+            EmOutcome::Unsupported => {}
+        }
+    }
+
+    let batches = build_send_input_batches(span, text, trailing_space, remaining_mods, app);
+    for batch in &batches {
+        send_input_items(&batch.items)?;
+        if batch.delay_after_ms > 0 {
+            sleep_ms_high_res(batch.delay_after_ms);
+        }
+    }
+
+    if !app.word_prepare_layout {
+        mark_pending_and_request_hkl(hwnd_focus, hwnd_fg, target_hkl, pending_self_switch_until_ms);
+    }
+
+    guard.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::bounded;
+    use engine::AppKind;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_BACK, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU,
+        VK_RSHIFT, VK_RWIN,
+    };
+
+    #[test]
+    fn test_chromium_split_chunks_and_separate_batches() {
+        assert_eq!(build_chromium_split_chunks(""), Vec::<&str>::new());
+        assert_eq!(build_chromium_split_chunks("سلام"), vec!["سلام"]);
+        assert_eq!(build_chromium_split_chunks("hello"), vec!["hel", "lo"]);
+        assert_eq!(build_chromium_split_chunks("rr"), vec!["r", "r"]);
+        assert_eq!(build_chromium_split_chunks("aaa"), vec!["a", "a", "a"]);
+        assert_eq!(
+            build_chromium_split_chunks("bookkeeper"),
+            vec!["bo", "ok", "ke", "eper"]
+        );
+        assert_eq!(build_chromium_split_chunks("ممنون"), vec!["م", "منون"]);
+        assert_eq!(build_chromium_split_chunks("😀😀"), vec!["😀", "😀"]);
+
+        let chrome = AppProfile::for_kind(AppKind::Chromium);
+        let batches = build_send_input_batches(
+            DeleteSpan::of("carry"),
+            "hello",
+            true,
+            ModifierState::default(),
+            &chrome,
+        );
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].items.len(), 10);
+        assert_eq!(batches[1].delay_after_ms, CHROMIUM_CHUNK_GAP_MS);
+        let chunk1_units: Vec<u16> = batches[1]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                InputItem::Unicode {
+                    unit,
+                    key_up: false,
+                    extra_info,
+                } => {
+                    assert_eq!(*extra_info, OWN_KEY_TAG);
+                    Some(*unit)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(String::from_utf16_lossy(&chunk1_units), "hel");
+
+        let chunk2_units: Vec<u16> = batches[2]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                InputItem::Unicode {
+                    unit,
+                    key_up: false,
+                    extra_info,
+                } => {
+                    assert_eq!(*extra_info, OWN_KEY_TAG);
+                    Some(*unit)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(String::from_utf16_lossy(&chunk2_units), "lo ");
+        assert_eq!(batches[2].delay_after_ms, 0);
+
+        let space_split = build_send_input_batches(
+            DeleteSpan::of("a "),
+            "b ",
+            true,
+            ModifierState::default(),
+            &chrome,
+        );
+        assert_eq!(space_split.len(), 3);
+        assert_eq!(space_split[1].delay_after_ms, CHROMIUM_CHUNK_GAP_MS);
+        assert_eq!(space_split[2].delay_after_ms, 0);
+    }
+
+    #[test]
+    fn test_send_input_uses_vk_back_count_masks_modifiers_never_emits_shift_left_and_sets_notepad_40ms_gap()
+    {
+        let emoji_span = DeleteSpan::of("😀");
+        assert_eq!(emoji_span.utf16_len, 2);
+        assert_eq!(emoji_span.vk_back_count, 1);
+
+        let held = ModifierState {
+            lctrl: true,
+            rctrl: true,
+            lshift: true,
+            rshift: true,
+            lalt: true,
+            ralt: true,
+            lwin: true,
+            rwin: true,
+        };
+        let mask_items = build_modifier_release_with_mask(held);
+        assert!(mask_items.len() >= 10);
+        assert_eq!(
+            mask_items[0],
+            InputItem::VirtualKey {
+                vk: VK_MENU_MASK,
+                scan: 0,
+                key_up: false,
+                extended: false,
+                extra_info: OWN_KEY_TAG,
+            }
+        );
+        assert_eq!(
+            mask_items[1],
+            InputItem::VirtualKey {
+                vk: VK_MENU_MASK,
+                scan: 0,
+                key_up: true,
+                extended: false,
+                extra_info: OWN_KEY_TAG,
+            }
+        );
+        for item in &mask_items[2..] {
+            match *item {
+                InputItem::VirtualKey {
+                    vk,
+                    key_up,
+                    extended,
+                    extra_info,
+                    ..
+                } => {
+                    assert!(key_up);
+                    assert_eq!(extra_info, OWN_KEY_TAG);
+                    if vk == VK_RCONTROL.0
+                        || vk == VK_RMENU.0
+                        || vk == VK_LWIN.0
+                        || vk == VK_RWIN.0
+                    {
+                        assert!(extended, "expected extended flag for vk={vk:#x}");
+                    }
+                    if vk == VK_LCONTROL.0
+                        || vk == VK_LMENU.0
+                        || vk == VK_LSHIFT.0
+                        || vk == VK_RSHIFT.0
+                    {
+                        assert!(!extended, "expected non-extended flag for vk={vk:#x}");
+                    }
+                }
+                _ => panic!("expected VirtualKey release item"),
+            }
+        }
+        assert!(build_modifier_release_with_mask(ModifierState::default()).is_empty());
+
+        let notepad = AppProfile::for_kind(AppKind::NotepadWin11);
+        let batches = build_send_input_batches(emoji_span, "a😀b", true, held, &notepad);
+        assert_eq!(batches.len(), 6);
+        assert_eq!(batches[0].items.len(), mask_items.len());
+        assert_eq!(batches[0].delay_after_ms, 0);
+
+        assert_eq!(
+            batches[1].items,
+            vec![
+                InputItem::VirtualKey {
+                    vk: VK_BACK.0,
+                    scan: 0,
+                    key_up: false,
+                    extended: false,
+                    extra_info: OWN_KEY_TAG,
+                },
+                InputItem::VirtualKey {
+                    vk: VK_BACK.0,
+                    scan: 0,
+                    key_up: true,
+                    extended: false,
+                    extra_info: OWN_KEY_TAG,
+                },
+            ]
+        );
+        assert_eq!(batches[1].delay_after_ms, NOTEPAD_DELETE_GAP_MS);
+        assert_eq!(NOTEPAD_DELETE_GAP_MS, 40);
+
+        assert_eq!(batches[2].items.len(), 2);
+        assert_eq!(batches[2].delay_after_ms, NOTEPAD_CHAR_PACE_MS);
+
+        let mut expected_emoji_units = [0u16; 2];
+        "😀".chars().next().unwrap().encode_utf16(&mut expected_emoji_units);
+        assert_eq!(batches[3].items.len(), 4);
+        assert!(matches!(
+            batches[3].items[0],
+            InputItem::Unicode { unit, key_up: false, extra_info: OWN_KEY_TAG } if unit == expected_emoji_units[0]
+        ));
+        assert!(matches!(
+            batches[3].items[1],
+            InputItem::Unicode { unit, key_up: false, extra_info: OWN_KEY_TAG } if unit == expected_emoji_units[1]
+        ));
+        assert!(matches!(
+            batches[3].items[2],
+            InputItem::Unicode { unit, key_up: true, extra_info: OWN_KEY_TAG } if unit == expected_emoji_units[0]
+        ));
+        assert!(matches!(
+            batches[3].items[3],
+            InputItem::Unicode { unit, key_up: true, extra_info: OWN_KEY_TAG } if unit == expected_emoji_units[1]
+        ));
+        assert_eq!(batches[3].delay_after_ms, NOTEPAD_CHAR_PACE_MS);
+
+        assert_eq!(batches[4].items.len(), 2);
+        assert_eq!(batches[4].delay_after_ms, NOTEPAD_CHAR_PACE_MS);
+        assert_eq!(batches[5].items.len(), 2);
+        assert_eq!(batches[5].delay_after_ms, 0);
+
+        for batch in &batches {
+            for item in &batch.items {
+                if let InputItem::VirtualKey { vk, .. } = *item {
+                    assert_ne!(vk, VK_LEFT.0, "must never emit Shift+Left / VK_LEFT");
+                }
+            }
+        }
+
+        let replayed = raw_hook_event_to_input_item(RawHookEvent {
+            vk: VK_RCONTROL.0 as u32,
+            scan: 0x1D,
+            flags: 0x01,
+            is_key_down: true,
+            shift: false,
+            caps_lock: false,
+            ctrl: true,
+            alt: false,
+            win: false,
+            alt_gr: false,
+            timestamp_ms: 123,
+        });
+        assert_eq!(
+            replayed,
+            InputItem::VirtualKey {
+                vk: VK_RCONTROL.0,
+                scan: 0x1D,
+                key_up: false,
+                extended: true,
+                extra_info: REPLAYED_KEY_TAG,
+            }
+        );
+    }
+
+    #[test]
+    fn test_inject_aborts_before_delete_if_typed_seq_moved() {
+        let typed_seq = AtomicU64::new(42);
+        let is_injecting = AtomicBool::new(false);
+        let pending_self_switch = AtomicU64::new(0);
+        let (_hold_tx, hold_rx) = bounded::<RawHookEvent>(32);
+        let app = AppProfile::for_kind(AppKind::Standard);
+
+        let res = inject_replacement(
+            0,
+            0,
+            DeleteSpan::of("sghl "),
+            "سلام",
+            true,
+            0xF025_0429,
+            &app,
+            ModifierState::default(),
+            &typed_seq,
+            41,
+            &is_injecting,
+            Some(&pending_self_switch),
+            &hold_rx,
+        );
+
+        assert_eq!(
+            res,
+            Err(InjectError::AbortedStaleSeq {
+                expected: 41,
+                actual: 42,
+            })
+        );
+        assert!(!is_injecting.load(Ordering::Acquire));
+        assert_eq!(pending_self_switch.load(Ordering::Acquire), 0);
+    }
+}

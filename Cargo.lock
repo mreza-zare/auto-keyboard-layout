@@ -221,6 +221,7 @@ dependencies = [
  "crossbeam-channel",
  "engine",
  "windows",
+ "zeroize",
 ]
 
 [[package]]
