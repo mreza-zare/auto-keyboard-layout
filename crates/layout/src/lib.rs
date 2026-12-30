@@ -1,9 +1,11 @@
 pub mod decoder;
 pub mod keymaps;
 pub mod normalize;
+pub mod reverse;
 
 pub use decoder::{decode_events, decode_physical_ascii, is_word_boundary_key};
 pub use normalize::{normalize_fa, strip_zwnj};
+pub use reverse::convert_fa_str_to_en;
 
 #[cfg(test)]
 mod tests {
@@ -178,5 +180,60 @@ mod tests {
     fn test_strip_zwnj_removes_internal_half_space() {
         assert_eq!(strip_zwnj("می\u{200c}خوام"), "میخوام");
         assert_eq!(strip_zwnj("سلام"), "سلام");
+    }
+
+    #[test]
+    fn test_convert_fa_str_to_en_roundtrips_standard_legacy_and_zwnj() {
+        let cfg = AppConfig::default();
+        assert_eq!(
+            reverse::convert_fa_str_to_en("سلام", PersianLayoutKind::Standard, &cfg),
+            "sghl"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("چطوری", PersianLayoutKind::Standard, &cfg),
+            "]x,vd"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("پشت", PersianLayoutKind::Legacy, &cfg),
+            "\\aj"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("پشت", PersianLayoutKind::Standard, &cfg),
+            "maj"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("می\u{200c}خوام", PersianLayoutKind::Standard, &cfg),
+            "ldBo,hl"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("می\u{200c}خوام", PersianLayoutKind::Legacy, &cfg),
+            "ldo,hl"
+        );
+        // Digits follow cfg.convert_digits
+        assert_eq!(
+            reverse::convert_fa_str_to_en("۱۲۳۰", PersianLayoutKind::Standard, &cfg),
+            "۱۲۳۰"
+        );
+        let cfg_digits = AppConfig {
+            convert_digits: true,
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            reverse::convert_fa_str_to_en("۱۲۳۰", PersianLayoutKind::Standard, &cfg_digits),
+            "1230"
+        );
+        // Arabic variant normalization + shifted Persian symbols
+        assert_eq!(
+            reverse::convert_fa_str_to_en("ياس", PersianLayoutKind::Standard, &cfg),
+            "dhs"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("ژآ؟", PersianLayoutKind::Standard, &cfg),
+            "CH?"
+        );
+        assert_eq!(
+            reverse::convert_fa_str_to_en("ريال", PersianLayoutKind::Legacy, &cfg),
+            "vdhg"
+        );
     }
 }

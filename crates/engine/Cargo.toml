@@ -1,0 +1,12 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-types = { path = "../core-types" }
+layout = { path = "../layout" }
+guards = { path = "../guards" }
+detect = { path = "../detect" }
+zeroize.workspace = true

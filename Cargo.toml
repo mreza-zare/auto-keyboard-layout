@@ -5,6 +5,7 @@ members = [
     "crates/layout",
     "crates/guards",
     "crates/detect",
+    "crates/engine",
     "crates/akl-cli",
 ]
 
