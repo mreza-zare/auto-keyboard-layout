@@ -17,6 +17,7 @@
 | [decisions.md](decisions.md) | `current` | قبل از تغییر تصمیمات کلیدی | ثبت ADR-001 تا ADR-009 همراه با زمینه، دلیل و پیامد |
 | [oss-research.md](oss-research.md) | `reference` | انتخاب اجزا، بررسی لایسنس و PRها | تشریح کدبه‌کد ۱۱ ریپو، ماتریس Best-of-Breed و فهرست موارد ردشده |
 | [Phase 0 plan](superpowers/plans/2026-12-29-phase-0-groundwork-and-offline-sandbox.md) | `completed` | مرجع اجرای فاز ۰ | ۷ تسک TDD برای راه‌اندازی workspace، دو لی‌آوت فارسی، گاردها، کورپوس/برخوردها و CLI آفلاین `akl` |
+| [Phase 1 plan](superpowers/plans/2026-12-30-phase-1-windows-core-and-safety.md) | `planned` | اجرای فاز ۱ (هسته‌ی امن ویندوز ۷★) | ۸ تسک TDD برای مکمل `MIT` اصطلاحات فنی، `engine`، `SeedTracker`، `platform-win`، `app-tray` و `docs/operations.md` |
 
 ## اسناد شرطی (هنوز نیاز یا ساخته نشده)
 
