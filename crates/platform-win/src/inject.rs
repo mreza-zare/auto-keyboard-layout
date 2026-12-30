@@ -27,6 +27,12 @@ pub const VK_MENU_MASK: u16 = 0xE8;
 pub const NOTEPAD_DELETE_GAP_MS: u64 = 40;
 pub const NOTEPAD_CHAR_PACE_MS: u64 = 1;
 pub const CHROMIUM_CHUNK_GAP_MS: u64 = 3;
+pub const CHROMIUM_DELETE_GAP_MS: u64 = 12;
+pub const GOOGLE_DOCS_PRE_DELETE_MS: u64 = 18;
+pub const GOOGLE_DOCS_BACKSPACE_PACE_MS: u64 = 4;
+pub const GOOGLE_DOCS_DELETE_GAP_MS: u64 = 25;
+pub const SC_BACKSPACE: u16 = 0x0E;
+pub const SC_DELETE: u16 = 0x53;
 pub const SMTO_ABORTIFHUNG_MS: u32 = 150;
 
 const HKL_REPLAY_SETTLE_MS: u64 = 8;
@@ -254,50 +260,88 @@ pub fn build_send_input_batches(
     }
 
     if span.vk_back_count > 0 {
-        let emit_drop_completion = app.drop_completion && !trailing_space;
-        let mut del_items = Vec::with_capacity(
-            span.vk_back_count * 2 + if emit_drop_completion { 2 } else { 0 },
-        );
-        if emit_drop_completion {
-            del_items.push(InputItem::VirtualKey {
-                vk: VK_DELETE.0,
-                scan: 0,
-                key_up: false,
-                extended: true,
-                extra_info: OWN_KEY_TAG,
+        if app.slow_web_editor {
+            // Let canvas editors (Google Docs) finish async Space / auto-capitalize DOM
+            // mutations before the first Backspace arrives, and pace each VK_BACK so
+            // back-to-back deletes are never collapsed.
+            batches.push(InputBatch {
+                items: Vec::new(),
+                delay_after_ms: GOOGLE_DOCS_PRE_DELETE_MS,
             });
-            del_items.push(InputItem::VirtualKey {
-                vk: VK_DELETE.0,
-                scan: 0,
-                key_up: true,
-                extended: true,
-                extra_info: OWN_KEY_TAG,
+            for i in 0..span.vk_back_count {
+                let is_last = i + 1 == span.vk_back_count;
+                batches.push(InputBatch {
+                    items: vec![
+                        InputItem::VirtualKey {
+                            vk: VK_BACK.0,
+                            scan: SC_BACKSPACE,
+                            key_up: false,
+                            extended: false,
+                            extra_info: OWN_KEY_TAG,
+                        },
+                        InputItem::VirtualKey {
+                            vk: VK_BACK.0,
+                            scan: SC_BACKSPACE,
+                            key_up: true,
+                            extended: false,
+                            extra_info: OWN_KEY_TAG,
+                        },
+                    ],
+                    delay_after_ms: if is_last {
+                        GOOGLE_DOCS_DELETE_GAP_MS
+                    } else {
+                        GOOGLE_DOCS_BACKSPACE_PACE_MS
+                    },
+                });
+            }
+        } else {
+            let emit_drop_completion = app.drop_completion && !trailing_space;
+            let mut del_items = Vec::with_capacity(
+                span.vk_back_count * 2 + if emit_drop_completion { 2 } else { 0 },
+            );
+            if emit_drop_completion {
+                del_items.push(InputItem::VirtualKey {
+                    vk: VK_DELETE.0,
+                    scan: SC_DELETE,
+                    key_up: false,
+                    extended: true,
+                    extra_info: OWN_KEY_TAG,
+                });
+                del_items.push(InputItem::VirtualKey {
+                    vk: VK_DELETE.0,
+                    scan: SC_DELETE,
+                    key_up: true,
+                    extended: true,
+                    extra_info: OWN_KEY_TAG,
+                });
+            }
+            for _ in 0..span.vk_back_count {
+                del_items.push(InputItem::VirtualKey {
+                    vk: VK_BACK.0,
+                    scan: SC_BACKSPACE,
+                    key_up: false,
+                    extended: false,
+                    extra_info: OWN_KEY_TAG,
+                });
+                del_items.push(InputItem::VirtualKey {
+                    vk: VK_BACK.0,
+                    scan: SC_BACKSPACE,
+                    key_up: true,
+                    extended: false,
+                    extra_info: OWN_KEY_TAG,
+                });
+            }
+            batches.push(InputBatch {
+                items: del_items,
+                delay_after_ms: if app.notepad_d2d_pacing {
+                    NOTEPAD_DELETE_GAP_MS
+                } else if app.split_chromium_repeats {
+                    CHROMIUM_DELETE_GAP_MS
+                } else {
+                    0
+                },
             });
         }
-        for _ in 0..span.vk_back_count {
-            del_items.push(InputItem::VirtualKey {
-                vk: VK_BACK.0,
-                scan: 0,
-                key_up: false,
-                extended: false,
-                extra_info: OWN_KEY_TAG,
-            });
-            del_items.push(InputItem::VirtualKey {
-                vk: VK_BACK.0,
-                scan: 0,
-                key_up: true,
-                extended: false,
-                extra_info: OWN_KEY_TAG,
-            });
-        }
-        batches.push(InputBatch {
-            items: del_items,
-            delay_after_ms: if app.notepad_d2d_pacing {
-                NOTEPAD_DELETE_GAP_MS
-            } else {
-                0
-            },
-        });
     }
 
     if app.notepad_d2d_pacing {
@@ -742,7 +786,9 @@ pub fn inject_replacement(
 
     let batches = build_send_input_batches(span, text, trailing_space, remaining_mods, app);
     for batch in &batches {
-        send_input_items(&batch.items)?;
+        if !batch.items.is_empty() {
+            send_input_items(&batch.items)?;
+        }
         if batch.delay_after_ms > 0 {
             sleep_ms_high_res(batch.delay_after_ms);
         }
@@ -921,14 +967,14 @@ mod tests {
             vec![
                 InputItem::VirtualKey {
                     vk: VK_BACK.0,
-                    scan: 0,
+                    scan: SC_BACKSPACE,
                     key_up: false,
                     extended: false,
                     extra_info: OWN_KEY_TAG,
                 },
                 InputItem::VirtualKey {
                     vk: VK_BACK.0,
-                    scan: 0,
+                    scan: SC_BACKSPACE,
                     key_up: true,
                     extended: false,
                     extra_info: OWN_KEY_TAG,
@@ -1172,7 +1218,7 @@ mod tests {
             no_space[0].items[0],
             InputItem::VirtualKey {
                 vk: VK_DELETE.0,
-                scan: 0,
+                scan: SC_DELETE,
                 key_up: false,
                 extended: true,
                 extra_info: OWN_KEY_TAG,
@@ -1182,7 +1228,7 @@ mod tests {
             no_space[0].items[1],
             InputItem::VirtualKey {
                 vk: VK_DELETE.0,
-                scan: 0,
+                scan: SC_DELETE,
                 key_up: true,
                 extended: true,
                 extra_info: OWN_KEY_TAG,
@@ -1192,7 +1238,7 @@ mod tests {
             no_space[0].items[2],
             InputItem::VirtualKey {
                 vk: VK_BACK.0,
-                scan: 0,
+                scan: SC_BACKSPACE,
                 key_up: false,
                 extended: false,
                 extra_info: OWN_KEY_TAG,
@@ -1214,5 +1260,52 @@ mod tests {
                 InputItem::VirtualKey { vk, .. } if *vk == VK_BACK.0
             )
         }));
+        assert_eq!(with_space[0].delay_after_ms, CHROMIUM_DELETE_GAP_MS);
+    }
+
+    #[test]
+    fn test_google_docs_paces_pre_delete_each_backspace_and_sets_hardware_scan_codes() {
+        let gdocs = AppProfile::google_docs();
+        let batches = build_send_input_batches(
+            DeleteSpan::of("sghl "),
+            "سلام",
+            true,
+            ModifierState::default(),
+            &gdocs,
+        );
+        // Batch 0: pre-delete settle (empty items, 18 ms) so Google Docs Space/auto-cap settles.
+        assert!(batches[0].items.is_empty());
+        assert_eq!(batches[0].delay_after_ms, GOOGLE_DOCS_PRE_DELETE_MS);
+
+        // Batches 1..=5: each VK_BACK sent individually with hardware scan code 0x0E and pacing.
+        for (idx, b) in batches[1..=5].iter().enumerate() {
+            assert_eq!(b.items.len(), 2);
+            assert_eq!(
+                b.items[0],
+                InputItem::VirtualKey {
+                    vk: VK_BACK.0,
+                    scan: SC_BACKSPACE,
+                    key_up: false,
+                    extended: false,
+                    extra_info: OWN_KEY_TAG,
+                }
+            );
+            assert_eq!(
+                b.items[1],
+                InputItem::VirtualKey {
+                    vk: VK_BACK.0,
+                    scan: SC_BACKSPACE,
+                    key_up: true,
+                    extended: false,
+                    extra_info: OWN_KEY_TAG,
+                }
+            );
+            let expected_delay = if idx == 4 {
+                GOOGLE_DOCS_DELETE_GAP_MS
+            } else {
+                GOOGLE_DOCS_BACKSPACE_PACE_MS
+            };
+            assert_eq!(b.delay_after_ms, expected_delay);
+        }
     }
 }

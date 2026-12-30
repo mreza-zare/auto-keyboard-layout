@@ -283,8 +283,11 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
             }
         }
         GateDecision::ForwardAndEnqueue(ev) => {
+            // Forward through the hook chain first so the OS dispatches the triggering key
+            // (e.g. Space) before the worker thread wakes up and calls SendInput.
+            let res = unsafe { CallNextHookEx(None, n_code, w_param, l_param) };
             let _ = ctx.tx.try_send(ev);
-            unsafe { CallNextHookEx(None, n_code, w_param, l_param) }
+            res
         }
         GateDecision::ConsumeTabAccept => {
             if is_key_down {

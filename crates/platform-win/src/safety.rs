@@ -115,6 +115,16 @@ fn matches_extra_excluded(exe_base_lower: &str, extra_excluded: &[String]) -> bo
     })
 }
 
+/// In-RAM detection of Google Docs / Sheets / Slides tabs inside Chromium browsers
+/// (zero storage or logging of window titles).
+#[inline]
+pub fn is_google_docs_title(title_clean: &str) -> bool {
+    let lower = title_clean.to_ascii_lowercase();
+    lower.contains("google docs")
+        || lower.contains("google sheets")
+        || lower.contains("google slides")
+}
+
 /// Classifies a foreground/focused process and window into an `AppProfile`.
 /// `title_in_ram` is stripped via `strip_unread_badge` strictly in RAM (never logged or stored).
 pub fn classify_process_and_window(
@@ -124,7 +134,7 @@ pub fn classify_process_and_window(
     is_fullscreen_game: bool,
     extra_excluded: &[String],
 ) -> AppProfile {
-    let _title_clean = strip_unread_badge(title_in_ram);
+    let title_clean = strip_unread_badge(title_in_ram);
 
     if is_fullscreen_game {
         return AppProfile::for_kind(AppKind::Excluded);
@@ -157,6 +167,9 @@ pub fn classify_process_and_window(
     }
 
     if CHROMIUM_EXES.iter().any(|c| exe == *c) {
+        if is_google_docs_title(title_clean) {
+            return AppProfile::google_docs();
+        }
         return AppProfile::for_kind(AppKind::Chromium);
     }
 
@@ -523,6 +536,19 @@ mod tests {
         let word = classify_process_and_window("winword.exe", "OpusApp", "Doc1", false, &[]);
         assert_eq!(word.kind, AppKind::Word);
         assert!(word.word_prepare_layout);
+
+        // Google Docs inside Chrome gets slow_web_editor pacing and drop_completion = false.
+        let gdocs = classify_process_and_window(
+            "chrome.exe",
+            "Chrome_WidgetWin_1",
+            "Untitled document - Google Docs - Google Chrome",
+            false,
+            &[],
+        );
+        assert_eq!(gdocs.kind, AppKind::Chromium);
+        assert!(gdocs.slow_web_editor);
+        assert!(!gdocs.drop_completion);
+        assert!(gdocs.split_chromium_repeats);
     }
 
     #[test]
