@@ -126,8 +126,95 @@ fn open_exceptions_file(state: &TrayState) {
     }
 }
 
-fn show_context_menu(state: &mut TrayState) {
-    // SAFETY: Creates temporary popup menu destroyed before returning.
+struct MenuSnapshot {
+    hwnd: HWND,
+    paused: bool,
+    current_override: Option<PersianLayoutKind>,
+    recent_items: Vec<String>,
+}
+
+fn dispatch_menu_command(state: &mut TrayState, selected: usize, recent_items: &[String]) -> bool {
+    match selected {
+        0 => false,
+        CMD_TOGGLE_PAUSE => {
+            state.runtime.toggle_pause();
+            false
+        }
+        CMD_LAYOUT_AUTO => {
+            state.runtime.set_layout_override(&state.paths, None);
+            false
+        }
+        CMD_LAYOUT_ISIRI => {
+            state
+                .runtime
+                .set_layout_override(&state.paths, Some(PersianLayoutKind::Standard));
+            false
+        }
+        CMD_LAYOUT_LEGACY => {
+            state
+                .runtime
+                .set_layout_override(&state.paths, Some(PersianLayoutKind::Legacy));
+            false
+        }
+        CMD_OPEN_EXCEPTIONS => {
+            open_exceptions_file(state);
+            false
+        }
+        CMD_QUIT => {
+            delete_tray_icon(state.hwnd);
+            state.popup.hide();
+            state.pwhint.hide();
+            state.runtime.shutdown();
+            // SAFETY: Signals the UI thread message loop to exit cleanly.
+            unsafe { PostQuitMessage(0) };
+            true
+        }
+        id if id >= CMD_EXCLUDE_BASE => {
+            if let Some(exe) = recent_items.get(id - CMD_EXCLUDE_BASE) {
+                state.runtime.exclude_app(&state.paths, exe);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn show_context_menu() {
+    // Snapshot menu state inside a short borrow block and drop the RefCell borrow BEFORE
+    // calling modal `TrackPopupMenu`, so re-entrant `WM_APP_UI_CMD`, `TaskbarCreated`, and
+    // `WM_ENDSESSION` messages can borrow `TRAY_STATE` cleanly during the modal loop.
+    let snapshot = TRAY_STATE
+        .try_with(|slot| {
+            let guard = slot.try_borrow().ok()?;
+            let state = guard.as_ref()?;
+            let current_override = state
+                .runtime
+                .config
+                .read()
+                .ok()
+                .and_then(|c| c.fa_layout_override);
+            let recent_items = state
+                .runtime
+                .recent_exes
+                .read()
+                .ok()
+                .map(|r| r.items().to_vec())
+                .unwrap_or_default();
+            Some(MenuSnapshot {
+                hwnd: state.hwnd,
+                paused: state.paused,
+                current_override,
+                recent_items,
+            })
+        })
+        .ok()
+        .flatten();
+
+    let Some(snap) = snapshot else {
+        return;
+    };
+
+    // SAFETY: Creates temporary popup menu destroyed before returning; no `TRAY_STATE` borrow held.
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
@@ -145,27 +232,13 @@ fn show_context_menu(state: &mut TrayState) {
         return;
     };
 
-    let current_override = state
-        .runtime
-        .config
-        .read()
-        .ok()
-        .and_then(|c| c.fa_layout_override);
-    let recent_items: Vec<String> = state
-        .runtime
-        .recent_exes
-        .read()
-        .ok()
-        .map(|r| r.items().to_vec())
-        .unwrap_or_default();
-
-    unsafe {
-        let pause_label = if state.paused {
+    let selected = unsafe {
+        let pause_label = if snap.paused {
             w!("Resume (Ctrl+Alt+P)")
         } else {
             w!("Pause (Ctrl+Alt+P)")
         };
-        let pause_flags = if state.paused {
+        let pause_flags = if snap.paused {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING
@@ -174,7 +247,7 @@ fn show_context_menu(state: &mut TrayState) {
 
         let _ = AppendMenuW(
             layout_menu,
-            if current_override.is_none() {
+            if snap.current_override.is_none() {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING
@@ -184,7 +257,7 @@ fn show_context_menu(state: &mut TrayState) {
         );
         let _ = AppendMenuW(
             layout_menu,
-            if current_override == Some(PersianLayoutKind::Standard) {
+            if snap.current_override == Some(PersianLayoutKind::Standard) {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING
@@ -194,7 +267,7 @@ fn show_context_menu(state: &mut TrayState) {
         );
         let _ = AppendMenuW(
             layout_menu,
-            if current_override == Some(PersianLayoutKind::Legacy) {
+            if snap.current_override == Some(PersianLayoutKind::Legacy) {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING
@@ -211,10 +284,10 @@ fn show_context_menu(state: &mut TrayState) {
             w!("Open Exceptions File..."),
         );
 
-        if recent_items.is_empty() {
+        if snap.recent_items.is_empty() {
             let _ = AppendMenuW(recent_menu, MF_STRING | MF_GRAYED, 0, w!("(none yet)"));
         } else {
-            for (idx, exe) in recent_items.iter().enumerate() {
+            for (idx, exe) in snap.recent_items.iter().enumerate() {
                 let wide = to_wide_nul(exe);
                 let _ = AppendMenuW(
                     recent_menu,
@@ -237,46 +310,34 @@ fn show_context_menu(state: &mut TrayState) {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // Required by Win32 tray-menu rules so clicking outside dismisses the popup menu cleanly.
-        let _ = SetForegroundWindow(state.hwnd);
-        let selected = TrackPopupMenu(
+        let _ = SetForegroundWindow(snap.hwnd);
+        let cmd = TrackPopupMenu(
             menu,
             TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
             pt.x,
             pt.y,
             Some(0),
-            state.hwnd,
+            snap.hwnd,
             None,
         )
         .0 as usize;
         // DestroyMenu destroys attached submenus automatically.
         let _ = DestroyMenu(menu);
+        cmd
+    };
 
-        match selected {
-            0 => {}
-            CMD_TOGGLE_PAUSE => state.runtime.toggle_pause(),
-            CMD_LAYOUT_AUTO => state.runtime.set_layout_override(&state.paths, None),
-            CMD_LAYOUT_ISIRI => state
-                .runtime
-                .set_layout_override(&state.paths, Some(PersianLayoutKind::Standard)),
-            CMD_LAYOUT_LEGACY => state
-                .runtime
-                .set_layout_override(&state.paths, Some(PersianLayoutKind::Legacy)),
-            CMD_OPEN_EXCEPTIONS => open_exceptions_file(state),
-            CMD_QUIT => {
-                delete_tray_icon(state.hwnd);
-                state.popup.hide();
-                state.pwhint.hide();
-                state.runtime.shutdown();
-                PostQuitMessage(0);
-            }
-            id if id >= CMD_EXCLUDE_BASE => {
-                if let Some(exe) = recent_items.get(id - CMD_EXCLUDE_BASE) {
-                    state.runtime.exclude_app(&state.paths, exe);
-                }
-            }
-            _ => {}
+    let _ = TRAY_STATE.try_with(|slot| {
+        let Ok(mut guard) = slot.try_borrow_mut() else {
+            return;
+        };
+        let Some(ref mut state) = *guard else {
+            return;
+        };
+        let quitting = dispatch_menu_command(state, selected, &snap.recent_items);
+        if !quitting {
+            drain_ui_commands(state);
         }
-    }
+    });
 }
 
 fn drain_ui_commands(state: &mut TrayState) {
@@ -333,6 +394,13 @@ unsafe extern "system" fn tray_wnd_proc(
         return LRESULT(0);
     }
 
+    if msg == WM_TRAY_ICON {
+        if lparam.0 as u32 == WM_RBUTTONUP {
+            show_context_menu();
+        }
+        return LRESULT(0);
+    }
+
     let handled = TRAY_STATE.try_with(|slot| {
         let Ok(mut guard) = slot.try_borrow_mut() else {
             return None;
@@ -347,12 +415,6 @@ unsafe extern "system" fn tray_wnd_proc(
         match msg {
             WM_APP_UI_CMD => {
                 drain_ui_commands(state);
-                Some(LRESULT(0))
-            }
-            WM_TRAY_ICON => {
-                if lparam.0 as u32 == WM_RBUTTONUP {
-                    show_context_menu(state);
-                }
                 Some(LRESULT(0))
             }
             WM_DESTROY => {

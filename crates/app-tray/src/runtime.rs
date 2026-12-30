@@ -495,6 +495,120 @@ fn query_caret_or_focus_anchor(
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PwHintSnapshot {
+    flag: PasswordFlag,
+    lang: Lang,
+    caps_lock: bool,
+    anchor: Option<PopupAnchorRect>,
+    dpi: u32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct PwHintTracker {
+    last: Option<PwHintSnapshot>,
+}
+
+impl PwHintTracker {
+    fn reset(&mut self) {
+        self.last = None;
+    }
+
+    fn record_hidden(&mut self, flag: PasswordFlag) {
+        self.last = Some(PwHintSnapshot {
+            flag,
+            lang: Lang::En,
+            caps_lock: false,
+            anchor: None,
+            dpi: 96,
+        });
+    }
+
+    fn was_password(&self) -> bool {
+        matches!(self.last, Some(prev) if prev.flag == PasswordFlag::Password)
+    }
+
+    /// Transitions out of `PasswordFlag::Password` (e.g. `Password -> Safe`), clearing any
+    /// cached anchor and returning `true` so the caller immediately hides `pwhint`.
+    fn hide_if_leaving_password(&mut self, flag: PasswordFlag) -> bool {
+        if self.was_password() {
+            self.record_hidden(flag);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records hidden state when `flag != Password || fullscreen` inside `refresh_pwhint`.
+    fn hide_if_inactive(&mut self, flag: PasswordFlag) -> bool {
+        let recorded_flag = if flag == PasswordFlag::Password {
+            PasswordFlag::Safe
+        } else {
+            flag
+        };
+        let next = PwHintSnapshot {
+            flag: recorded_flag,
+            lang: Lang::En,
+            caps_lock: false,
+            anchor: None,
+            dpi: 96,
+        };
+        if self.last != Some(next) {
+            self.last = Some(next);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` only if a password keystroke needs a COM/UIA probe (i.e. `pwhint` is not
+    /// already shown for `(Password, lang, caps_lock)`).
+    fn needs_key_refresh(
+        &self,
+        flag: PasswordFlag,
+        lang: Lang,
+        caps_lock: bool,
+        fullscreen: bool,
+    ) -> bool {
+        if flag != PasswordFlag::Password {
+            return false;
+        }
+        if fullscreen {
+            return self.was_password();
+        }
+        !matches!(
+            self.last,
+            Some(prev)
+                if prev.flag == PasswordFlag::Password
+                    && prev.lang == lang
+                    && prev.caps_lock == caps_lock
+        )
+    }
+
+    /// Deduplicates `UpdatePwHint` sends when `(flag, lang, caps_lock, anchor, dpi)` is unchanged.
+    fn should_send_update(&mut self, next: PwHintSnapshot) -> bool {
+        if self.last == Some(next) {
+            return false;
+        }
+        self.last = Some(next);
+        true
+    }
+}
+
+fn apply_tab_popup_offer(
+    gate: &KeyGate,
+    expires_ms: u64,
+    anchor_and_dpi: Option<(PopupAnchorRect, u32)>,
+) -> Option<(PopupAnchorRect, u32)> {
+    if let Some((anchor, dpi)) = anchor_and_dpi {
+        gate.set_tab_offer(expires_ms);
+        Some((anchor, dpi))
+    } else {
+        gate.clear_tab_offer();
+        None
+    }
+}
+
 fn resolve_target_hkl(
     target_lang: Lang,
     requested_hkl: isize,
@@ -549,7 +663,7 @@ fn run_worker_loop(
     let mut current_fullscreen = false;
     let mut last_fa_hkl: isize = 0;
     let mut last_en_hkl: isize = 0;
-    let mut last_pwhint_state: Option<(PasswordFlag, Lang, bool)> = None;
+    let mut pwhint_tracker = PwHintTracker::default();
     let mut saved_manual_word = SavedManualWord {
         text: String::new(),
         lang: Lang::En,
@@ -561,18 +675,23 @@ fn run_worker_loop(
                           class_name: &str,
                           fullscreen: bool,
                           last_fa: isize,
-                          last_state: &mut Option<(PasswordFlag, Lang, bool)>,
+                          tracker: &mut PwHintTracker,
                           uia: &UiaWorkerHandle,
                           notifier: &SharedUiNotifier| {
         if flag != PasswordFlag::Password || fullscreen {
-            if *last_state != Some((PasswordFlag::Safe, Lang::En, false)) {
+            if tracker.hide_if_inactive(flag) {
                 notifier.send(UiCommand::HidePwHint);
-                *last_state = Some((PasswordFlag::Safe, Lang::En, false));
             }
             return;
         }
         let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
-        let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { fg };
+        let target_hwnd = if hwnd_focus != 0 {
+            hwnd_focus
+        } else if hwnd_fg != 0 {
+            hwnd_fg
+        } else {
+            fg
+        };
         let (active_lang, _) = if target_hwnd != 0 {
             active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa)
         } else {
@@ -584,14 +703,22 @@ fn run_worker_loop(
             Some((rect, d)) => (Some(rect), d),
             None => (None, 96),
         };
-        notifier.send(UiCommand::UpdatePwHint {
+        let next = PwHintSnapshot {
+            flag,
             lang: active_lang,
             caps_lock: caps,
-            flag,
             anchor: anchor_opt,
             dpi,
-        });
-        *last_state = Some((flag, active_lang, caps));
+        };
+        if tracker.should_send_update(next) {
+            notifier.send(UiCommand::UpdatePwHint {
+                lang: active_lang,
+                caps_lock: caps,
+                flag,
+                anchor: anchor_opt,
+                dpi,
+            });
+        }
     };
 
     let do_inject = |hwnd_focus: isize,
@@ -644,6 +771,7 @@ fn run_worker_loop(
                         saved_manual_word.clear();
                         notifier.send(UiCommand::HideTabPopup);
                         notifier.send(UiCommand::HidePwHint);
+                        pwhint_tracker.reset();
                         notifier.send(UiCommand::SetPaused(paused));
                     }
                     Ok(RuntimeCommand::SetLayoutOverride(kind)) => {
@@ -661,7 +789,7 @@ fn run_worker_loop(
                     saved_manual_word.clear();
                     notifier.send(UiCommand::HideTabPopup);
                     notifier.send(UiCommand::HidePwHint);
-                    last_pwhint_state = None;
+                    pwhint_tracker.reset();
                 }
                 current_fg = snap.hwnd_fg;
                 current_class = snap.class_name;
@@ -678,12 +806,13 @@ fn run_worker_loop(
                         &current_class,
                         current_fullscreen,
                         last_fa_hkl,
-                        &mut last_pwhint_state,
+                        &mut pwhint_tracker,
                         &uia,
                         &notifier,
                     );
                 } else {
                     notifier.send(UiCommand::HidePwHint);
+                    pwhint_tracker.record_hidden(flag);
                 }
             }
             recv(ctrl_rx) -> msg => {
@@ -696,7 +825,7 @@ fn run_worker_loop(
                         saved_manual_word.clear();
                         notifier.send(UiCommand::HideTabPopup);
                         notifier.send(UiCommand::HidePwHint);
-                        last_pwhint_state = None;
+                        pwhint_tracker.reset();
                     }
                     HookControlEvent::ManualSwitch { timestamp_ms } => {
                         // Contract 5: preserve the immediately preceding word briefly so a
@@ -730,7 +859,7 @@ fn run_worker_loop(
                                 &current_class,
                                 current_fullscreen,
                                 last_fa_hkl,
-                                &mut last_pwhint_state,
+                                &mut pwhint_tracker,
                                 &uia,
                                 &notifier,
                             );
@@ -786,6 +915,7 @@ fn run_worker_loop(
                                 saved_manual_word.clear();
                                 notifier.send(UiCommand::HideTabPopup);
                                 notifier.send(UiCommand::HidePwHint);
+                                pwhint_tracker.reset();
                                 notifier.send(UiCommand::SetPaused(paused));
                             }
                             HotkeyKind::Undo => {
@@ -900,7 +1030,7 @@ fn run_worker_loop(
                             &current_class,
                             current_fullscreen,
                             last_fa_hkl,
-                            &mut last_pwhint_state,
+                            &mut pwhint_tracker,
                             &uia,
                             &notifier,
                         );
@@ -916,16 +1046,36 @@ fn run_worker_loop(
                     gate.clear_tab_offer();
                     saved_manual_word.clear();
                     notifier.send(UiCommand::HideTabPopup);
-                    refresh_pwhint(
+                    let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
+                    let target_hwnd = if hwnd_focus != 0 {
+                        hwnd_focus
+                    } else if hwnd_fg != 0 {
+                        hwnd_fg
+                    } else {
+                        current_fg
+                    };
+                    let (active_lang, _) = if target_hwnd != 0 {
+                        active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
+                    } else {
+                        (Lang::En, None)
+                    };
+                    if pwhint_tracker.needs_key_refresh(
                         flag,
-                        current_fg,
-                        &current_class,
+                        active_lang,
+                        raw_ev.caps_lock,
                         current_fullscreen,
-                        last_fa_hkl,
-                        &mut last_pwhint_state,
-                        &uia,
-                        &notifier,
-                    );
+                    ) {
+                        refresh_pwhint(
+                            flag,
+                            current_fg,
+                            &current_class,
+                            current_fullscreen,
+                            last_fa_hkl,
+                            &mut pwhint_tracker,
+                            &uia,
+                            &notifier,
+                        );
+                    }
                     continue;
                 }
                 if flag == PasswordFlag::Pending || safety.is_terminal_element() {
@@ -934,7 +1084,11 @@ fn run_worker_loop(
                     saved_manual_word.clear();
                     notifier.send(UiCommand::HideTabPopup);
                     notifier.send(UiCommand::HidePwHint);
+                    pwhint_tracker.record_hidden(flag);
                     continue;
+                }
+                if pwhint_tracker.hide_if_leaving_password(flag) {
+                    notifier.send(UiCommand::HidePwHint);
                 }
                 if engine.is_paused() || current_fullscreen || current_profile.kind == AppKind::Excluded {
                     continue;
@@ -1053,9 +1207,15 @@ fn run_worker_loop(
                         gate.set_app_allows_tab_popup(
                             current_profile.allow_tab_popup && !current_fullscreen && !engine.is_paused(),
                         );
-                        gate.set_tab_offer(expires);
+                        let anchor_and_dpi = query_caret_or_focus_anchor(
+                            hwnd_focus,
+                            hwnd_fg,
+                            &current_class,
+                            &uia,
+                            false,
+                        );
                         if let Some((anchor, dpi)) =
-                            query_caret_or_focus_anchor(hwnd_focus, hwnd_fg, &current_class, &uia, false)
+                            apply_tab_popup_offer(&gate, expires, anchor_and_dpi)
                         {
                             notifier.send(UiCommand::ShowTabPopup {
                                 text: offer.replacement.clone(),
@@ -1064,6 +1224,8 @@ fn run_worker_loop(
                                 dpi,
                                 ttl_ms: offer.ttl_ms,
                             });
+                        } else {
+                            notifier.send(UiCommand::HideTabPopup);
                         }
                     }
                     EngineAction::UndoReplace {
@@ -1099,15 +1261,12 @@ fn run_worker_loop(
                         &current_class,
                         current_fullscreen,
                         last_fa_hkl,
-                        &mut last_pwhint_state,
+                        &mut pwhint_tracker,
                         &uia,
                         &notifier,
                     );
-                } else if last_pwhint_state
-                    .is_some_and(|(prev_flag, _, _)| prev_flag == PasswordFlag::Password)
-                {
+                } else if pwhint_tracker.hide_if_leaving_password(flag) {
                     notifier.send(UiCommand::HidePwHint);
-                    last_pwhint_state = Some((flag, Lang::En, false));
                 }
 
                 // Cold reload of user-edited exceptions.json when idle (zero I/O on typing path).
@@ -1131,4 +1290,143 @@ fn run_worker_loop(
         virtual_unlock_fixed(raw_last);
     }
     saved_manual_word.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_types::HotkeyConfig;
+    use platform_win::GateDecision;
+
+    fn sample_anchor() -> PopupAnchorRect {
+        PopupAnchorRect {
+            left: 200,
+            top: 300,
+            right: 202,
+            bottom: 320,
+        }
+    }
+
+    #[test]
+    fn test_pwhint_password_to_safe_immediately_hides_and_clears_cached_anchor() {
+        let mut tracker = PwHintTracker::default();
+        let shown = PwHintSnapshot {
+            flag: PasswordFlag::Password,
+            lang: Lang::Fa,
+            caps_lock: true,
+            anchor: Some(sample_anchor()),
+            dpi: 144,
+        };
+        assert!(tracker.should_send_update(shown));
+        assert!(tracker.was_password());
+
+        // Transition Password -> Safe must trigger immediate hide and clear cached anchor.
+        assert!(tracker.hide_if_leaving_password(PasswordFlag::Safe));
+        assert!(!tracker.was_password());
+        assert_eq!(
+            tracker.last,
+            Some(PwHintSnapshot {
+                flag: PasswordFlag::Safe,
+                lang: Lang::En,
+                caps_lock: false,
+                anchor: None,
+                dpi: 96,
+            })
+        );
+
+        // Subsequent Safe keystrokes do not re-emit HidePwHint.
+        assert!(!tracker.hide_if_leaving_password(PasswordFlag::Safe));
+
+        // Re-entering Password with the same anchor sends UpdatePwHint again (anchor was cleared).
+        assert!(tracker.should_send_update(shown));
+    }
+
+    #[test]
+    fn test_pwhint_password_keystrokes_skip_probe_when_state_unchanged() {
+        let mut tracker = PwHintTracker::default();
+
+        // First password keystroke before pwhint is shown triggers a refresh/probe.
+        assert!(tracker.needs_key_refresh(PasswordFlag::Password, Lang::En, false, false));
+
+        // Once shown for (Password, En, false), typing password chars skips COM/UIA probe.
+        assert!(tracker.should_send_update(PwHintSnapshot {
+            flag: PasswordFlag::Password,
+            lang: Lang::En,
+            caps_lock: false,
+            anchor: Some(sample_anchor()),
+            dpi: 96,
+        }));
+        assert!(!tracker.needs_key_refresh(PasswordFlag::Password, Lang::En, false, false));
+
+        // Layout or CapsLock change triggers a refresh.
+        assert!(tracker.needs_key_refresh(PasswordFlag::Password, Lang::Fa, false, false));
+        assert!(tracker.needs_key_refresh(PasswordFlag::Password, Lang::En, true, false));
+
+        // Recording Pending clears cached state so returning to Password refreshes again.
+        tracker.record_hidden(PasswordFlag::Pending);
+        assert!(tracker.needs_key_refresh(PasswordFlag::Password, Lang::En, false, false));
+    }
+
+    #[test]
+    fn test_pwhint_unchanged_snapshot_skips_redundant_update() {
+        let mut tracker = PwHintTracker::default();
+        let snap = PwHintSnapshot {
+            flag: PasswordFlag::Password,
+            lang: Lang::En,
+            caps_lock: false,
+            anchor: Some(sample_anchor()),
+            dpi: 96,
+        };
+        assert!(tracker.should_send_update(snap));
+        // Unchanged 250 ms tick skips UpdatePwHint (no SetWindowPos / GDI repaint).
+        assert!(!tracker.should_send_update(snap));
+
+        // Any field change (anchor, dpi, caps_lock, or lang) emits UpdatePwHint.
+        let moved = PwHintSnapshot {
+            anchor: Some(PopupAnchorRect {
+                left: 240,
+                top: 300,
+                right: 242,
+                bottom: 320,
+            }),
+            ..snap
+        };
+        assert!(tracker.should_send_update(moved));
+        assert!(!tracker.should_send_update(moved));
+
+        let dpi_changed = PwHintSnapshot { dpi: 144, ..moved };
+        assert!(tracker.should_send_update(dpi_changed));
+
+        let caps_changed = PwHintSnapshot {
+            caps_lock: true,
+            ..dpi_changed
+        };
+        assert!(tracker.should_send_update(caps_changed));
+    }
+
+    #[test]
+    fn test_apply_tab_popup_offer_does_not_arm_gate_when_anchor_is_none() {
+        const VK_TAB: u32 = 0x09;
+        let gate = KeyGate::new(HotkeyConfig::default());
+        gate.set_app_allows_tab_popup(true);
+        // Even if a prior offer was armed, a None anchor must clear it so Tab is not hijacked.
+        gate.set_tab_offer(5_000);
+
+        let res = apply_tab_popup_offer(&gate, 5_000, None);
+        assert!(res.is_none());
+        let decision = gate.evaluate(VK_TAB, 0x0F, 0, 0, true, 1_000);
+        assert!(
+            !matches!(decision, GateDecision::ConsumeTabAccept),
+            "KeyGate must not hijack Tab when popup anchor is None, got {decision:?}"
+        );
+
+        // When anchor is present, Tab offer is armed and accepted.
+        let anchor = sample_anchor();
+        let armed = apply_tab_popup_offer(&gate, 5_000, Some((anchor, 96)));
+        assert_eq!(armed, Some((anchor, 96)));
+        assert_eq!(
+            gate.evaluate(VK_TAB, 0x0F, 0, 0, true, 1_000),
+            GateDecision::ConsumeTabAccept
+        );
+    }
 }

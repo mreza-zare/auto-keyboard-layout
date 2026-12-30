@@ -13,10 +13,10 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    RegisterClassExW, SetWindowPos, ShowWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassExW,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE,
+    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const DEFAULT_DPI: u32 = 96;
@@ -53,8 +53,9 @@ thread_local! {
     };
 }
 
-/// Non-activating, click-through (`WS_EX_TRANSPARENT`) badge displayed beside password fields.
-/// Displays only `"FA"`, `"EN"`, `"FA · CAPS"`, or `"EN · CAPS"` — never keystroke content.
+/// Non-activating, layered click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) badge displayed
+/// beside password fields. Displays only `"FA"`, `"EN"`, `"FA · CAPS"`, or `"EN · CAPS"` — never
+/// keystroke content.
 pub struct PwHintWindow {
     hwnd: HWND,
 }
@@ -73,10 +74,15 @@ impl PwHintWindow {
             let _ = RegisterClassExW(&wc);
         }
 
-        // SAFETY: Non-activating, click-through, topmost tool window (never steals focus/clicks).
+        // SAFETY: Non-activating, layered click-through, topmost tool window
+        // (`WS_EX_LAYERED | WS_EX_TRANSPARENT` ensures clicks pass through across processes).
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+                WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
                 PWHINT_CLASS,
                 w!(""),
                 WS_POPUP,
@@ -91,6 +97,12 @@ impl PwHintWindow {
             )
         }
         .ok()?;
+
+        // SAFETY: `hwnd` was created with `WS_EX_LAYERED`; setting full-alpha attributes
+        // enables DWM/Win32 cross-process click-through with `WS_EX_TRANSPARENT`.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
 
         Some(Self { hwnd })
     }
