@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW,
     PostThreadMessageW, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_FOCUS,
-    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, MSG, OBJID_CLIENT, PM_NOREMOVE,
-    WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER,
+    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, MSG, OBJID_CLIENT, OBJID_WINDOW,
+    PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER,
 };
 
 const MAX_TITLE_UTF16: usize = 512;
@@ -65,6 +65,7 @@ struct WinEventCtx {
     on_change: Box<dyn FnMut(WindowSnapshot) + Send>,
     fg_hwnd: isize,
     last_exe_lower: String,
+    last_fg_class: String,
     last_focus_hwnd: isize,
     last_focus_class: String,
     last_notified_hwnd: isize,
@@ -142,6 +143,7 @@ impl WinEventGuard {
                     on_change: Box::new(on_change),
                     fg_hwnd: initial_fg,
                     last_exe_lower: initial_exe,
+                    last_fg_class: initial_class.clone(),
                     last_focus_hwnd: initial_fg,
                     last_focus_class: initial_class,
                     last_notified_hwnd: 0,
@@ -263,6 +265,23 @@ fn clear_thread_ctx() {
     });
 }
 
+#[inline]
+fn effective_class<'a>(fg_class: &'a str, focus_class: &'a str) -> &'a str {
+    if fg_class == "#32770" {
+        fg_class
+    } else {
+        focus_class
+    }
+}
+
+#[inline]
+fn should_handle_name_change(id_object: i32, id_child: i32, hwnd: isize, fg_hwnd: isize) -> bool {
+    hwnd != 0
+        && hwnd == fg_hwnd
+        && id_child == CHILDID_SELF as i32
+        && (id_object == OBJID_WINDOW.0 || id_object == OBJID_CLIENT.0)
+}
+
 // Panic-free `extern "system"` callback: edition 2024 aborts on unwind across FFI boundaries.
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
@@ -291,11 +310,7 @@ unsafe extern "system" fn win_event_proc(
                 handle_focus(ctx, hwnd_val);
             }
             EVENT_OBJECT_NAMECHANGE => {
-                if hwnd_val != 0
-                    && hwnd_val == ctx.fg_hwnd
-                    && id_object == OBJID_CLIENT.0
-                    && id_child == CHILDID_SELF as i32
-                {
+                if should_handle_name_change(id_object, id_child, hwnd_val, ctx.fg_hwnd) {
                     handle_name_change(ctx, hwnd_val);
                 }
             }
@@ -316,6 +331,7 @@ fn handle_foreground(ctx: &mut WinEventCtx, hwnd_fg: isize) {
     let profile = classify_with_ctx(ctx, &exe_lower, &class_name, &title_in_ram, is_fullscreen_game);
 
     ctx.last_exe_lower = exe_lower.clone();
+    ctx.last_fg_class = class_name.clone();
     ctx.last_focus_hwnd = hwnd_fg;
     ctx.last_focus_class = class_name.clone();
 
@@ -352,9 +368,10 @@ fn handle_focus(ctx: &mut WinEventCtx, hwnd_focus: isize) {
     let generation = ctx.safety.mark_pending_focus_change();
     ctx.uia.request_check(check_hwnd, generation);
 
-    let class_name = query_class_name(check_hwnd);
+    let focus_class = query_class_name(check_hwnd);
     ctx.last_focus_hwnd = check_hwnd;
-    ctx.last_focus_class = class_name.clone();
+    ctx.last_focus_class = focus_class;
+    let class_name = effective_class(&ctx.last_fg_class, &ctx.last_focus_class).to_owned();
 
     let title_in_ram = query_title_in_ram(fg);
     let is_fullscreen_game = query_is_fullscreen_game();
@@ -381,12 +398,13 @@ fn handle_focus(ctx: &mut WinEventCtx, hwnd_focus: isize) {
 }
 
 fn handle_name_change(ctx: &mut WinEventCtx, hwnd_fg: isize) {
-    let class_name = if ctx.last_focus_hwnd != 0 && query_root_hwnd(ctx.last_focus_hwnd) == hwnd_fg
+    let focus_class = if ctx.last_focus_hwnd != 0 && query_root_hwnd(ctx.last_focus_hwnd) == hwnd_fg
     {
         ctx.last_focus_class.clone()
     } else {
         query_class_name(hwnd_fg)
     };
+    let class_name = effective_class(&ctx.last_fg_class, &focus_class).to_owned();
     let title_in_ram = query_title_in_ram(hwnd_fg);
     let is_fullscreen_game = query_is_fullscreen_game();
     let profile = classify_with_ctx(
@@ -512,6 +530,43 @@ fn query_title_in_ram(hwnd: isize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::AppKind;
+
+    #[test]
+    fn test_effective_class_preserves_file_dialog_on_child_focus() {
+        let eff = effective_class("#32770", "Edit");
+        assert_eq!(eff, "#32770");
+        assert_eq!(
+            classify_process_and_window("notepad.exe", eff, "Save As", false, &[]).kind,
+            AppKind::FileDialog
+        );
+        assert_eq!(
+            classify_process_and_window("chrome.exe", eff, "Open", false, &[]).kind,
+            AppKind::FileDialog
+        );
+        // Non-dialog foreground windows continue to honor focused child classes.
+        assert_eq!(effective_class("Notepad", "RichEditD2DPT"), "RichEditD2DPT");
+        assert_eq!(
+            effective_class("Chrome_WidgetWin_1", "xterm-helper-textarea"),
+            "xterm-helper-textarea"
+        );
+    }
+
+    #[test]
+    fn test_should_handle_name_change_accepts_window_and_client_and_filters_others() {
+        let self_child = CHILDID_SELF as i32;
+        assert!(should_handle_name_change(OBJID_WINDOW.0, self_child, 100, 100));
+        assert!(should_handle_name_change(OBJID_CLIENT.0, self_child, 100, 100));
+
+        // Reject zero HWND, non-foreground HWND, non-CHILDID_SELF, and unrelated object IDs.
+        assert!(!should_handle_name_change(OBJID_WINDOW.0, self_child, 0, 0));
+        assert!(!should_handle_name_change(OBJID_WINDOW.0, self_child, 200, 100));
+        assert!(!should_handle_name_change(OBJID_CLIENT.0, self_child, 200, 100));
+        assert!(!should_handle_name_change(OBJID_WINDOW.0, 1, 100, 100));
+        assert!(!should_handle_name_change(OBJID_CLIENT.0, 1, 100, 100));
+        assert!(!should_handle_name_change(-1, self_child, 100, 100));
+        assert!(!should_handle_name_change(1, self_child, 100, 100));
+    }
 
     #[test]
     fn test_win_event_guard_starts_and_unhooks_cleanly() {
