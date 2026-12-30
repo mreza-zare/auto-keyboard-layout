@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+core-types = { path = "../core-types" }
 engine = { path = "../engine" }
 crossbeam-channel.workspace = true
 windows.workspace = true
