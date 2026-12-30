@@ -149,8 +149,8 @@ impl WordBuffer {
     }
 
     #[inline]
-    pub fn as_raw_slice_mut(&mut self) -> &mut [KeyEvent] {
-        &mut self.buf[..]
+    pub fn as_raw_slices_mut(&mut self) -> (&mut [KeyEvent], &mut [KeyEvent]) {
+        (&mut self.buf[..], &mut self.last_buf[..])
     }
 
     #[inline]

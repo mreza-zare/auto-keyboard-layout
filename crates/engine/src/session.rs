@@ -8,7 +8,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::profile::{AppKind, AppProfile};
 use crate::tab_offer::TabOffer;
-use crate::undo_stack::{UndoEntry, UndoStack};
+use crate::undo_stack::{UndoEntry, UndoStack, MAX_UNDO_TAIL_BYTES};
 use crate::word_buffer::WordBuffer;
 
 pub const SHORTCUT_SWITCH_WINDOW_MS: u64 = 700;
@@ -78,7 +78,7 @@ impl Phase1Engine {
             undo_stack: UndoStack::new(),
             tab_offer: None,
             pending_tab_meta: None,
-            current_word_emitted: String::new(),
+            current_word_emitted: String::with_capacity(MAX_UNDO_TAIL_BYTES),
             current_word_manual_protected: false,
             manual_switch_until_ms: 0,
             correction_grace_until_ms: 0,
@@ -191,9 +191,21 @@ impl Phase1Engine {
 
         if is_word_boundary_key(&ev, source_lang, fa_layout) {
             dismissed_tab |= self.dismiss_tab_offer();
-            if matches!(ev.code, KeyCode::Space) {
-                self.undo_stack.append_tail(" ");
-                self.current_word_emitted.push(' ');
+            if !matches!(ev.code, KeyCode::Space) {
+                // Non-Space boundaries (e.g. Shift+\ '|') pass through untouched and clear
+                // undo so the unrecorded boundary char can never desync undo tails.
+                self.undo_stack.clear();
+                self.word_buffer.commit_word(false, false);
+                self.current_word_emitted.zeroize();
+                self.current_word_manual_protected = false;
+                return if dismissed_tab {
+                    EngineAction::DismissTabPopup
+                } else {
+                    EngineAction::PassThrough
+                };
+            }
+            if !self.undo_stack.is_empty() {
+                self.record_undo_tail(" ");
             }
 
             if self.word_buffer.is_empty()
@@ -292,7 +304,13 @@ impl Phase1Engine {
                     };
                     let offer =
                         TabOffer::new(replacement, target_lang, span, true, target_hkl, now_ms);
-                    let emitted_text = std::mem::take(&mut self.current_word_emitted);
+                    let emitted_text = if self.undo_stack.is_empty() {
+                        String::new()
+                    } else {
+                        let s = self.current_word_emitted.clone();
+                        self.current_word_emitted.zeroize();
+                        s
+                    };
                     self.tab_offer = Some(offer.clone());
                     self.pending_tab_meta = Some(PendingTabMeta {
                         original_text,
@@ -323,13 +341,9 @@ impl Phase1Engine {
                 self.current_word_manual_protected = true;
             }
             if self.word_buffer.push(ev) {
-                let single = decode_events(&[ev], fa_layout, &self.cfg);
-                let text = match source_lang {
-                    Lang::En => single.en.as_str(),
-                    Lang::Fa => single.fa.as_str(),
-                };
-                self.undo_stack.append_tail(text);
-                self.current_word_emitted.push_str(text);
+                if !self.undo_stack.is_empty() {
+                    self.append_key_to_undo_tail(ev, source_lang, fa_layout);
+                }
             } else {
                 // Overflow poisoned the buffer; undo tail alignment can no longer be trusted.
                 self.undo_stack.clear();
@@ -455,6 +469,62 @@ impl Phase1Engine {
         self.dismiss_tab_offer();
         self.current_word_emitted.zeroize();
         self.current_word_manual_protected = false;
+    }
+
+    fn append_key_to_undo_tail(
+        &mut self,
+        ev: KeyEvent,
+        source_lang: Lang,
+        fa_layout: PersianLayoutKind,
+    ) {
+        if source_lang == Lang::En && !(ev.ctrl || ev.alt) && !ev.is_zwnj {
+            match ev.code {
+                KeyCode::Char(base) => {
+                    let en_shift = if base.is_ascii_lowercase() {
+                        ev.shift ^ ev.caps_lock
+                    } else {
+                        ev.shift
+                    };
+                    let ch = layout::keymaps::lookup_en_char(base, en_shift);
+                    let mut utf8 = [0u8; 4];
+                    self.record_undo_tail(ch.encode_utf8(&mut utf8));
+                    return;
+                }
+                KeyCode::Oem102 => {
+                    self.record_undo_tail(if ev.shift { "|" } else { "\\" });
+                    return;
+                }
+                KeyCode::Space => {
+                    self.record_undo_tail(" ");
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let single = decode_events(&[ev], fa_layout, &self.cfg);
+        let text = match source_lang {
+            Lang::En => single.en.as_str(),
+            Lang::Fa => single.fa.as_str(),
+        };
+        self.record_undo_tail(text);
+    }
+
+    fn record_undo_tail(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.undo_stack.append_tail(text);
+        if self.undo_stack.is_empty() {
+            self.current_word_emitted.zeroize();
+            return;
+        }
+        let next_len = self.current_word_emitted.len().saturating_add(text.len());
+        if next_len > MAX_UNDO_TAIL_BYTES || next_len > self.current_word_emitted.capacity() {
+            self.undo_stack.clear();
+            self.current_word_emitted.zeroize();
+            return;
+        }
+        self.current_word_emitted.push_str(text);
     }
 
     fn dismiss_tab_offer(&mut self) -> bool {

@@ -1,7 +1,10 @@
+use std::sync::atomic::{compiler_fence, Ordering};
+
 use core_types::{DeleteSpan, Lang, PersianLayoutKind};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub const UNDO_STACK_CAP: usize = 8;
+pub const MAX_UNDO_TAIL_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct UndoEntry {
@@ -73,8 +76,13 @@ impl UndoStack {
         }
     }
 
-    pub fn push(&mut self, entry: UndoEntry) {
+    pub fn push(&mut self, mut entry: UndoEntry) {
+        if !ensure_tail_capacity(&mut entry.tail_since_entry) {
+            entry.zeroize();
+            return;
+        }
         if self.entries.len() == UNDO_STACK_CAP {
+            self.entries[0].zeroize();
             self.entries.remove(0);
         }
         self.entries.push(entry);
@@ -84,13 +92,24 @@ impl UndoStack {
         if text.is_empty() {
             return;
         }
-        for entry in &mut self.entries {
-            entry.tail_since_entry.push_str(text);
+        let mut i = 0;
+        while i < self.entries.len() {
+            let next_len = self.entries[i].tail_since_entry.len().saturating_add(text.len());
+            if next_len > MAX_UNDO_TAIL_BYTES
+                || next_len > self.entries[i].tail_since_entry.capacity()
+            {
+                self.entries[i].zeroize();
+                self.entries.remove(i);
+            } else {
+                self.entries[i].tail_since_entry.push_str(text);
+                i += 1;
+            }
         }
     }
 
-    /// Rewrites the trailing `old_suffix` of every live entry's `tail_since_entry` to `new_text`.
-    /// Clears the stack and returns `false` if any entry is out of alignment.
+    /// Rewrites the trailing `old_suffix` of every live entry's `tail_since_entry` to `new_text`
+    /// in place (never reallocating). Clears the stack on alignment mismatch, and zeroizes/evicts
+    /// any entry whose rewritten tail would exceed `MAX_UNDO_TAIL_BYTES`.
     pub fn rewrite_tail_suffix(&mut self, old_suffix: &str, new_text: &str) -> bool {
         if self.entries.is_empty() {
             return true;
@@ -103,13 +122,23 @@ impl UndoStack {
             self.clear();
             return false;
         }
-        for entry in &mut self.entries {
-            replace_tail_suffix(&mut entry.tail_since_entry, old_suffix.len(), new_text);
+        let mut i = 0;
+        while i < self.entries.len() {
+            if !replace_tail_suffix_in_place(
+                &mut self.entries[i].tail_since_entry,
+                old_suffix.len(),
+                new_text,
+            ) {
+                self.entries[i].zeroize();
+                self.entries.remove(i);
+            } else {
+                i += 1;
+            }
         }
         true
     }
 
-    /// Pops the newest undo entry and rewrites surviving entries' tails so the next
+    /// Pops the newest undo entry and rewrites surviving entries' tails in place so the next
     /// `Shift+Backspace` deletes the reverted `original_text` instead of `replaced_text`.
     pub fn pop_undo(&mut self) -> Option<UndoEntry> {
         let entry = self.entries.pop()?;
@@ -121,12 +150,18 @@ impl UndoStack {
                 .iter()
                 .all(|e| e.tail_since_entry.ends_with(&replaced_full))
             {
-                for older in &mut self.entries {
-                    replace_tail_suffix(
-                        &mut older.tail_since_entry,
+                let mut i = 0;
+                while i < self.entries.len() {
+                    if !replace_tail_suffix_in_place(
+                        &mut self.entries[i].tail_since_entry,
                         replaced_full.len(),
                         &original_full,
-                    );
+                    ) {
+                        self.entries[i].zeroize();
+                        self.entries.remove(i);
+                    } else {
+                        i += 1;
+                    }
                 }
             } else {
                 self.clear();
@@ -172,11 +207,38 @@ impl Drop for UndoStack {
     }
 }
 
-fn replace_tail_suffix(tail: &mut String, old_len: usize, new_text: &str) {
-    let keep_len = tail.len() - old_len;
-    let mut updated = String::with_capacity(keep_len + new_text.len());
-    updated.push_str(&tail[..keep_len]);
-    updated.push_str(new_text);
-    tail.zeroize();
-    *tail = updated;
+fn ensure_tail_capacity(tail: &mut String) -> bool {
+    if tail.len() > MAX_UNDO_TAIL_BYTES {
+        tail.zeroize();
+        return false;
+    }
+    if tail.capacity() < MAX_UNDO_TAIL_BYTES {
+        let mut fixed = String::with_capacity(MAX_UNDO_TAIL_BYTES);
+        fixed.push_str(tail);
+        tail.zeroize();
+        *tail = fixed;
+    }
+    true
+}
+
+fn replace_tail_suffix_in_place(tail: &mut String, old_len: usize, new_text: &str) -> bool {
+    let orig_len = tail.len();
+    let keep_len = orig_len - old_len;
+    let new_len = match keep_len.checked_add(new_text.len()) {
+        Some(n) if n <= MAX_UNDO_TAIL_BYTES && n <= tail.capacity() => n,
+        _ => return false,
+    };
+    tail.replace_range(keep_len.., new_text);
+    if new_len < orig_len {
+        // SAFETY: `new_len < orig_len <= tail.capacity()`. Writing zeros into spare
+        // bytes leaves the valid UTF-8 prefix (`..new_len`) intact and resists DSE.
+        unsafe {
+            let ptr = tail.as_mut_ptr();
+            for i in new_len..orig_len {
+                std::ptr::write_volatile(ptr.add(i), 0);
+            }
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+    true
 }

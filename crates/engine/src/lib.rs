@@ -10,7 +10,7 @@ pub use session::{
     SHORTCUT_SWITCH_WINDOW_MS,
 };
 pub use tab_offer::{TabOffer, TAB_OFFER_TTL_MS};
-pub use undo_stack::{UndoEntry, UndoStack, UNDO_STACK_CAP};
+pub use undo_stack::{UndoEntry, UndoStack, MAX_UNDO_TAIL_BYTES, UNDO_STACK_CAP};
 pub use word_buffer::{WordBuffer, WORD_BUFFER_CAP};
 
 #[cfg(test)]
@@ -105,7 +105,11 @@ mod tests {
     #[test]
     fn test_word_buffer_fixed_64_flags_and_no_restore_after_autofix() {
         let mut wb = WordBuffer::new();
-        assert_eq!(wb.as_raw_slice_mut().len(), WORD_BUFFER_CAP);
+        {
+            let (raw_buf, raw_last) = wb.as_raw_slices_mut();
+            assert_eq!(raw_buf.len(), WORD_BUFFER_CAP);
+            assert_eq!(raw_last.len(), WORD_BUFFER_CAP);
+        }
         assert!(!wb.poisoned);
         assert!(!wb.remainder_at_caret);
         assert!(!wb.settled);
@@ -146,11 +150,15 @@ mod tests {
             .last_word_text(Lang::En, PersianLayoutKind::Standard, &AppConfig::default())
             .is_none());
 
-        // Zeroize wipes current backing cleanly.
+        // Zeroize wipes both active and last-word backings cleanly.
         assert!(wb.push(key_ascii('x', 1)));
+        wb.commit_word(true, false);
+        assert!(wb.push(key_ascii('y', 2)));
         wb.zeroize();
         assert!(wb.events().is_empty());
-        assert_eq!(wb.as_raw_slice_mut()[0].code, KeyCode::Char('\0'));
+        let (raw_buf, raw_last) = wb.as_raw_slices_mut();
+        assert_eq!(raw_buf[0].code, KeyCode::Char('\0'));
+        assert_eq!(raw_last[0].code, KeyCode::Char('\0'));
     }
 
     #[test]
@@ -594,5 +602,132 @@ mod tests {
             ),
             EngineAction::ShowTabPopup { .. }
         ));
+    }
+
+    #[test]
+    fn test_non_space_boundary_pipe_passes_through_and_clears_undo() {
+        let det = test_detector("pipe_boundary");
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+        let app = AppProfile::for_kind(AppKind::Standard);
+        let cfg = AppConfig::default();
+        let mut engine = Phase1Engine::new();
+
+        // Typing "sghl|" must NEVER overwrite '|' with ' ' or auto-replace across '|'.
+        assert_eq!(
+            feed_str(
+                &mut engine,
+                "sghl|",
+                Lang::En,
+                0x0409_0409,
+                0x0005_0429,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                100,
+            ),
+            EngineAction::PassThrough
+        );
+        assert!(engine
+            .word_buffer()
+            .last_word_text(Lang::En, PersianLayoutKind::Standard, &cfg)
+            .is_none());
+
+        // Non-space boundary '|' after a live undo entry clears undo so tails cannot desync.
+        assert!(matches!(
+            feed_str(
+                &mut engine,
+                "sghl ",
+                Lang::En,
+                0x0409_0409,
+                0x0005_0429,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                200,
+            ),
+            EngineAction::AutoReplace { .. }
+        ));
+        assert!(!engine.undo_stack().is_empty());
+        assert_eq!(
+            feed_str(
+                &mut engine,
+                "o,f|",
+                Lang::En,
+                0x0409_0409,
+                0x0005_0429,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                300,
+            ),
+            EngineAction::PassThrough
+        );
+        assert!(engine.undo_stack().is_empty());
+        assert_eq!(engine.on_undo_hotkey(), None);
+    }
+
+    #[test]
+    fn test_undo_tail_fixed_256_cap_never_reallocates_and_evicts_overflow() {
+        let mut stack = UndoStack::new();
+        stack.push(UndoEntry {
+            original_text: "sghl".to_owned(),
+            replaced_text: "سلام".to_owned(),
+            original_lang: Lang::En,
+            applied_lang: Lang::Fa,
+            original_hkl: 0x0409_0409,
+            fa_layout: PersianLayoutKind::Standard,
+            trailing_space: true,
+            tail_since_entry: String::new(),
+            applied_at_ms: 1,
+        });
+
+        let ptr_before = stack.peek().unwrap().tail_since_entry.as_ptr();
+        assert_eq!(
+            stack.peek().unwrap().tail_since_entry.capacity(),
+            MAX_UNDO_TAIL_BYTES
+        );
+
+        let chunk_240 = "a".repeat(240);
+        stack.append_tail(&chunk_240);
+        assert_eq!(stack.peek().unwrap().tail_since_entry.as_ptr(), ptr_before);
+        assert_eq!(stack.peek().unwrap().tail_since_entry.len(), 240);
+
+        // Push a second newer entry; appending 17 bytes evicts the older entry (257 > 256)
+        // while keeping the newer entry intact without reallocation.
+        stack.push(UndoEntry {
+            original_text: "o,f".to_owned(),
+            replaced_text: "خوب".to_owned(),
+            original_lang: Lang::En,
+            applied_lang: Lang::Fa,
+            original_hkl: 0x0409_0409,
+            fa_layout: PersianLayoutKind::Standard,
+            trailing_space: true,
+            tail_since_entry: String::new(),
+            applied_at_ms: 2,
+        });
+        let ptr_second = stack.peek().unwrap().tail_since_entry.as_ptr();
+        stack.append_tail(&"b".repeat(17));
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.peek().unwrap().original_text, "o,f");
+        assert_eq!(stack.peek().unwrap().tail_since_entry.as_ptr(), ptr_second);
+        assert_eq!(stack.peek().unwrap().tail_since_entry.len(), 17);
+
+        // In-place rewrite (shrinking and growing) never reallocates the fixed buffer.
+        assert!(stack.rewrite_tail_suffix("bbbbb", "xy"));
+        assert_eq!(stack.peek().unwrap().tail_since_entry.as_ptr(), ptr_second);
+        assert_eq!(stack.peek().unwrap().tail_since_entry.len(), 14);
+        assert!(stack.rewrite_tail_suffix("xy", "سلام "));
+        assert_eq!(stack.peek().unwrap().tail_since_entry.as_ptr(), ptr_second);
+
+        // Pushing past 256 bytes evicts and zeroes the remaining entry.
+        stack.append_tail(&"c".repeat(MAX_UNDO_TAIL_BYTES));
+        assert!(stack.is_empty());
     }
 }
