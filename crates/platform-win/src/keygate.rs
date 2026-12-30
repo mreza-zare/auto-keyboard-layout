@@ -176,6 +176,14 @@ impl KeyGate {
         self.is_injecting.store(true, Ordering::Release);
     }
 
+    /// Clears both `inject_started_ms` and `is_injecting` cleanly (e.g., on early-abort error
+    /// paths before `inject_replacement` completes).
+    #[inline]
+    pub fn end_inject(&self) {
+        self.inject_started_ms.store(0, Ordering::Release);
+        self.is_injecting.store(false, Ordering::Release);
+    }
+
     /// Shared injection flag for `inject::inject_replacement`. Callers should invoke
     /// `begin_inject(now_ms)` immediately prior to injection so `inject_started_ms` is refreshed
     /// for the `120 ms` fail-open guard.
@@ -356,6 +364,13 @@ impl KeyGate {
         let alt_eff = alt_raw && !alt_gr;
         let win = self.lwin.load(Ordering::Acquire) || self.rwin.load(Ordering::Acquire);
 
+        // 5b. Consume the matching key-up for an already-accepted Tab press before foreign-burst
+        //     suppression or `is_injecting` hold so an injection started right after Tab down
+        //     never holds/replays an orphaned Tab key-up or leaves `consumed_tab_down` latched.
+        if vk == VK_TAB && !is_key_down && self.consumed_tab_down.swap(false, Ordering::AcqRel) {
+            return GateDecision::ConsumeTabAccept;
+        }
+
         // 6. Foreign burst suppression window.
         if now_ms < self.foreign_suppress_until_ms.load(Ordering::Acquire) {
             return GateDecision::PassThrough;
@@ -371,22 +386,28 @@ impl KeyGate {
         if self.is_injecting.load(Ordering::Acquire) {
             let started = self.inject_started_ms.load(Ordering::Acquire);
             if started != 0 && now_ms.saturating_sub(started) > HOLD_REPLAY_MAX_MS {
-                self.is_injecting.store(false, Ordering::Release);
-                self.inject_started_ms.store(0, Ordering::Release);
+                // CAS `inject_started_ms` before clearing `is_injecting` so a concurrent
+                // `begin_inject(new_now)` cannot be clobbered by a stale timeout clear.
+                match self.inject_started_ms.compare_exchange(
+                    started,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => self.is_injecting.store(false, Ordering::Release),
+                    Err(actual) if actual != 0 => return GateDecision::HoldForReplay,
+                    Err(_) => {}
+                }
             } else {
                 return GateDecision::HoldForReplay;
             }
         }
 
-        // 9. Tab acceptance: single-winner CAS to 0, swallow matching key-up, never consume
+        // 9. Tab acceptance: single-winner CAS to 0, never consume
         //    Alt+Tab / Ctrl+Tab / Shift+Tab / Win+Tab.
         if vk == VK_TAB {
             if !is_key_down {
-                return if self.consumed_tab_down.swap(false, Ordering::AcqRel) {
-                    GateDecision::ConsumeTabAccept
-                } else {
-                    GateDecision::PassThrough
-                };
+                return GateDecision::PassThrough;
             }
             if ctrl || alt_raw || shift || win {
                 return GateDecision::PassThrough;
@@ -620,6 +641,68 @@ mod tests {
             gate.evaluate(VK_A, 0x1E, 0, 0, true, 1130),
             GateDecision::ForwardAndEnqueue(_)
         ));
+
+        // After timeout clear, a fresh `begin_inject(new_now)` holds again cleanly.
+        assert!(!gate.is_injecting().load(Ordering::Acquire));
+        assert_eq!(gate.inject_started_ms.load(Ordering::Acquire), 0);
+        gate.begin_inject(2000);
+        assert_eq!(
+            gate.evaluate(VK_A, 0x1E, 0, 0, true, 2050),
+            GateDecision::HoldForReplay
+        );
+        // `end_inject()` clears both atomics cleanly for early-error paths.
+        gate.end_inject();
+        assert!(!gate.is_injecting().load(Ordering::Acquire));
+        assert_eq!(gate.inject_started_ms.load(Ordering::Acquire), 0);
+        assert!(matches!(
+            gate.evaluate(VK_A, 0x1E, 0, 0, true, 2060),
+            GateDecision::ForwardAndEnqueue(_)
+        ));
+
+        // `started == 0` while `is_injecting == true` never triggers a bogus timeout clear.
+        gate.is_injecting().store(true, Ordering::Release);
+        assert_eq!(
+            gate.evaluate(VK_A, 0x1E, 0, 0, true, 5000),
+            GateDecision::HoldForReplay
+        );
+        assert!(gate.is_injecting().load(Ordering::Acquire));
+        gate.end_inject();
+    }
+
+    #[test]
+    fn test_keygate_consumed_tab_keyup_swallowed_during_inject_and_does_not_stick() {
+        let gate = KeyGate::new(HotkeyConfig::default());
+        gate.set_app_allows_tab_popup(true);
+        gate.set_tab_offer(2000);
+
+        // User presses Tab down to accept suggestion.
+        assert_eq!(
+            gate.evaluate(VK_TAB, 0x0F, 0, 0, true, 1000),
+            GateDecision::ConsumeTabAccept
+        );
+        // Worker immediately enters injection (e.g., Win11 Notepad 40ms gap) before Tab key-up arrives.
+        gate.begin_inject(1005);
+        // Matching Tab key-up MUST be consumed (not HoldForReplay!) and clear `consumed_tab_down`.
+        assert_eq!(
+            gate.evaluate(VK_TAB, 0x0F, LLKHF_UP, 0, false, 1020),
+            GateDecision::ConsumeTabAccept
+        );
+        // Other keys during injection are still held as expected.
+        assert_eq!(
+            gate.evaluate(VK_A, 0x1E, 0, 0, true, 1025),
+            GateDecision::HoldForReplay
+        );
+        gate.end_inject();
+
+        // Next unrelated Tab key-down and key-up MUST pass normally (no sticky `consumed_tab_down`).
+        assert!(matches!(
+            gate.evaluate(VK_TAB, 0x0F, 0, 0, true, 1100),
+            GateDecision::ForwardAndEnqueue(_)
+        ));
+        assert_eq!(
+            gate.evaluate(VK_TAB, 0x0F, LLKHF_UP, 0, false, 1110),
+            GateDecision::PassThrough
+        );
     }
 
     #[test]
