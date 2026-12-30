@@ -2,7 +2,7 @@
 
 Automatically detect and switch keyboard language while typing (**English ⇄ Persian** on Windows) — built for a frictionless, fast, privacy-first, and accurate bilingual typing experience.
 
-> **وضعیت فعلی:** **فاز ۰ و هسته‌ی فاز ۱ (`akl-tray.exe`، `platform-win`، `engine`، `SeedTracker`، مکمل `MIT` اصطلاحات فنی، `pwhint` و پاپ‌آپ `Tab`) پیاده‌سازی و در Release تأیید شده‌اند** (`Rust: 81 passed, 1 ignored` · `Python: 5/5` · `Golden: 56/56` · `Zero-FP: 93/93`). تست دستی ۸ اپلیکیشن روی ویندوز طبق [docs/operations.md](docs/operations.md) در انتظار است؛ فازهای ۲ و ۳ (`CharGRU-LM`/`ContextGRU-LM` و `settings-ui`) برنامه‌ریزی‌شده (`planned`) هستند.
+> **وضعیت فعلی:** **فاز ۰ و هسته‌ی فاز ۱ (`akl-tray.exe`، `platform-win`، `engine`، `SeedTracker`، مکمل `MIT` اصطلاحات فنی، علائم نگارشی/پرانتز/گیومه، `Auto-Return`، `pwhint` و پاپ‌آپ `Tab`) پیاده‌سازی و در Release تأیید شده‌اند** (`Rust: 85 passed, 1 ignored` · `Python: 5/5` · `Golden: 64/64` · `Zero-FP: 101/101`). تست دستی ۸ اپلیکیشن روی ویندوز طبق [docs/operations.md](docs/operations.md) در جریان است؛ فازهای ۲ و ۳ (`CharGRU-LM`/`ContextGRU-LM` و `settings-ui`) برنامه‌ریزی‌شده (`planned`) هستند.
 
 ## ساخت و اجرا
 

@@ -92,6 +92,14 @@
     { "raw": "and", "from": "en", "layout": "standard", "category": "collision" },
     { "raw": "fun", "from": "en", "layout": "standard", "category": "collision" },
     { "raw": "leg", "from": "en", "layout": "standard", "category": "collision" },
-    { "raw": "lock", "from": "en", "layout": "standard", "category": "collision" }
+    { "raw": "lock", "from": "en", "layout": "standard", "category": "collision" },
+    { "raw": "v,", "from": "en", "layout": "standard", "category": "code-comma" },
+    { "raw": "k,", "from": "en", "layout": "standard", "category": "code-comma" },
+    { "raw": "d;", "from": "en", "layout": "standard", "category": "code-semicolon" },
+    { "raw": ";D", "from": "en", "layout": "standard", "category": "emoticon" },
+    { "raw": "hello?", "from": "en", "layout": "standard", "category": "valid-en-punct" },
+    { "raw": "(hello)", "from": "en", "layout": "standard", "category": "valid-en-punct" },
+    { "raw": "myFunc.", "from": "en", "layout": "standard", "category": "code-punct" },
+    { "raw": "LsghlK", "from": "fa", "layout": "standard", "category": "valid-fa-punct" }
   ]
 }

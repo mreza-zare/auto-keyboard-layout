@@ -55,6 +55,14 @@
     { "raw": "fd", "from": "en", "layout": "standard", "expected_tier": "OfferTab", "expected_replacement": "بی" },
     { "raw": "fi", "from": "en", "layout": "standard", "expected_tier": "PassThrough", "expected_reason": "ExactCollision" },
     { "raw": ",", "from": "en", "layout": "standard", "expected_tier": "PassThrough", "expected_reason": "BorderlineShortWord" },
-    { "raw": "hello", "from": "en", "layout": "standard", "expected_tier": "PassThrough", "expected_reason": "AlreadyValidSource" }
+    { "raw": "hello", "from": "en", "layout": "standard", "expected_tier": "PassThrough", "expected_reason": "AlreadyValidSource" },
+    { "raw": ";d", "from": "en", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "کی" },
+    { "raw": ";i", "from": "en", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "که" },
+    { "raw": "]d", "from": "en", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "چی" },
+    { "raw": "isj?", "from": "en", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "هست؟" },
+    { "raw": "(sghl)", "from": "en", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "(سلام)" },
+    { "raw": "LhelloK", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "«hello»" },
+    { "raw": ")hello(", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "(hello)" },
+    { "raw": "Linux", "from": "fa", "layout": "standard", "expected_tier": "AutoFix", "expected_replacement": "Linux" }
   ]
 }

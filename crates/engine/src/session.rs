@@ -1,5 +1,5 @@
 use core_types::{
-    ActionTier, AppConfig, DeleteSpan, KeyCode, KeyEvent, Lang, PersianLayoutKind,
+    ActionTier, AppConfig, DecisionReason, DeleteSpan, KeyCode, KeyEvent, Lang, PersianLayoutKind,
 };
 use detect::Detector;
 use guards::{ExceptionStore, GuardContext};
@@ -14,6 +14,7 @@ use crate::word_buffer::WordBuffer;
 pub const SHORTCUT_SWITCH_WINDOW_MS: u64 = 700;
 pub const PENDING_LAYOUT_GRACE_MS: u64 = 500;
 pub const CORRECTION_GRACE_MS: u64 = 1000;
+pub const AUTO_RETURN_TIMEOUT_MS: u64 = 15_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineAction {
@@ -63,6 +64,9 @@ pub struct Phase1Engine {
     manual_switch_until_ms: u64,
     correction_grace_until_ms: u64,
     last_app_kind: Option<AppKind>,
+    base_fa_sentence: bool,
+    last_fa_activity_ms: u64,
+    consecutive_en_words: u8,
     paused: bool,
 }
 
@@ -83,6 +87,9 @@ impl Phase1Engine {
             manual_switch_until_ms: 0,
             correction_grace_until_ms: 0,
             last_app_kind: None,
+            base_fa_sentence: false,
+            last_fa_activity_ms: 0,
+            consecutive_en_words: 0,
             paused: false,
         }
     }
@@ -261,10 +268,8 @@ impl Phase1Engine {
                     let mut repl_full = replacement.clone();
                     repl_full.push(' ');
                     let span = DeleteSpan::of(&orig_full);
-                    let target_hkl = match target_lang {
-                        Lang::Fa => fa_hkl,
-                        Lang::En => 0,
-                    };
+                    let target_hkl =
+                        self.resolve_autofix_hkl(target_lang, fa_hkl, now_ms);
                     self.undo_stack
                         .rewrite_tail_suffix(&self.current_word_emitted, &repl_full);
                     self.undo_stack.push(UndoEntry {
@@ -324,6 +329,9 @@ impl Phase1Engine {
                     EngineAction::ShowTabPopup { offer }
                 }
                 _ => {
+                    if decision.reason == DecisionReason::AlreadyValidSource {
+                        self.observe_valid_source_word(source_lang, now_ms);
+                    }
                     self.word_buffer.commit_word(true, false);
                     self.current_word_emitted.zeroize();
                     self.current_word_manual_protected = false;
@@ -343,6 +351,69 @@ impl Phase1Engine {
             if self.word_buffer.push(ev) {
                 if !self.undo_stack.is_empty() {
                     self.append_key_to_undo_tail(ev, source_lang, fa_layout);
+                }
+
+                // Immediate AutoFix on unambiguous closing punctuation (`?`/`؟`, `!`, `)`,
+                // or closing `»` matching a leading `«`) so sentence-final or wrapped words
+                // like `isj?` -> `هست؟` and `«اثممخ»` -> `«hello»` convert without needing Space.
+                if app.allow_auto_fix
+                    && !in_correction_grace
+                    && !self.word_buffer.poisoned
+                    && !self.word_buffer.remainder_at_caret
+                    && is_immediate_closing_punct(
+                        ev,
+                        source_lang,
+                        fa_layout,
+                        self.word_buffer.events(),
+                    )
+                {
+                    let mut effective_ctx = *ctx;
+                    if in_manual_switch || self.current_word_manual_protected {
+                        effective_ctx.manual_switch_protected = true;
+                    }
+                    let decision = detector.detect_events(
+                        self.word_buffer.events(),
+                        source_lang,
+                        fa_layout,
+                        &effective_ctx,
+                        exceptions,
+                    );
+                    if let (ActionTier::AutoFix, Some(target_lang), Some(replacement)) =
+                        (decision.tier, decision.target, decision.replacement)
+                    {
+                        let decoded =
+                            decode_events(self.word_buffer.events(), fa_layout, &self.cfg);
+                        let original_text = match source_lang {
+                            Lang::En => decoded.en.clone(),
+                            Lang::Fa => decoded.fa.clone(),
+                        };
+                        drop(decoded);
+                        let span = DeleteSpan::of(&original_text);
+                        let target_hkl = self.resolve_autofix_hkl(target_lang, fa_hkl, now_ms);
+                        self.undo_stack
+                            .rewrite_tail_suffix(&self.current_word_emitted, &replacement);
+                        self.undo_stack.push(UndoEntry {
+                            original_text,
+                            replaced_text: replacement.clone(),
+                            original_lang: source_lang,
+                            applied_lang: target_lang,
+                            original_hkl: source_hkl,
+                            fa_layout,
+                            trailing_space: false,
+                            tail_since_entry: String::new(),
+                            applied_at_ms: now_ms,
+                        });
+                        self.word_buffer.commit_word(false, true);
+                        self.current_word_emitted.zeroize();
+                        self.current_word_manual_protected = false;
+                        return EngineAction::AutoReplace {
+                            span,
+                            text: replacement,
+                            target_lang,
+                            target_hkl,
+                            trailing_space: false,
+                        };
+                    }
                 }
             } else {
                 // Overflow poisoned the buffer; undo tail alignment can no longer be trusted.
@@ -416,6 +487,7 @@ impl Phase1Engine {
         self.word_buffer.clear();
         self.current_word_emitted.zeroize();
         self.current_word_manual_protected = false;
+        self.reset_auto_return();
         Some(EngineAction::UndoReplace {
             span,
             text,
@@ -479,6 +551,61 @@ impl Phase1Engine {
         self.dismiss_tab_offer();
         self.current_word_emitted.zeroize();
         self.current_word_manual_protected = false;
+        self.reset_auto_return();
+    }
+
+    #[inline]
+    fn reset_auto_return(&mut self) {
+        self.base_fa_sentence = false;
+        self.last_fa_activity_ms = 0;
+        self.consecutive_en_words = 0;
+    }
+
+    fn observe_valid_source_word(&mut self, source_lang: Lang, now_ms: u64) {
+        match source_lang {
+            Lang::Fa => {
+                self.base_fa_sentence = true;
+                self.last_fa_activity_ms = now_ms;
+                self.consecutive_en_words = 0;
+            }
+            Lang::En => {
+                if self.base_fa_sentence {
+                    self.consecutive_en_words = self.consecutive_en_words.saturating_add(1);
+                    if self.consecutive_en_words >= 2 {
+                        self.reset_auto_return();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Computes the target OS `HKL` after an `AutoFix`:
+    /// - `EN -> FA`: always switches to `fa_hkl` and marks an active Persian base sentence.
+    /// - `FA -> EN`: if inside an active Persian base sentence (within 15 s), keeps `fa_hkl`
+    ///   for a single embedded English word (Auto-Return), and switches to EN (`0`) once two
+    ///   consecutive English words are typed.
+    fn resolve_autofix_hkl(&mut self, target_lang: Lang, fa_hkl: isize, now_ms: u64) -> isize {
+        match target_lang {
+            Lang::Fa => {
+                self.base_fa_sentence = true;
+                self.last_fa_activity_ms = now_ms;
+                self.consecutive_en_words = 0;
+                fa_hkl
+            }
+            Lang::En => {
+                let fa_recent = self.base_fa_sentence
+                    && fa_hkl != 0
+                    && now_ms.saturating_sub(self.last_fa_activity_ms) <= AUTO_RETURN_TIMEOUT_MS;
+                if fa_recent {
+                    self.consecutive_en_words = self.consecutive_en_words.saturating_add(1);
+                    if self.consecutive_en_words == 1 {
+                        return fa_hkl;
+                    }
+                }
+                self.reset_auto_return();
+                0
+            }
+        }
     }
 
     fn append_key_to_undo_tail(
@@ -565,5 +692,55 @@ impl Default for Phase1Engine {
 impl Drop for Phase1Engine {
     fn drop(&mut self) {
         self.current_word_emitted.zeroize();
+    }
+}
+
+/// Returns `true` when `ev` is an unambiguous closing sentence/wrapper punctuation key
+/// that should trigger an immediate `AutoFix` check without waiting for `Space`:
+/// - `EN`: `?`, `!`, `)`
+/// - `FA`: `؟`, `!`, `)`, or closing `»` ONLY when the buffered token starts with opening `«`
+///   (so words like `Kubernetes` / `OK` starting with `Shift+K` never trigger prematurely).
+#[inline]
+fn is_immediate_closing_punct(
+    ev: KeyEvent,
+    source_lang: Lang,
+    fa_layout: PersianLayoutKind,
+    events: &[KeyEvent],
+) -> bool {
+    if events.len() < 2 || ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
+        return false;
+    }
+    match source_lang {
+        Lang::En => matches!(
+            (ev.code, ev.shift),
+            (KeyCode::Char('/'), true) | (KeyCode::Char('1'), true) | (KeyCode::Char('0'), true)
+        ),
+        Lang::Fa => {
+            if matches!(
+                (ev.code, ev.shift),
+                (KeyCode::Char('/'), true)
+                    | (KeyCode::Char('1'), true)
+                    | (KeyCode::Char('9'), true)
+            ) {
+                return true;
+            }
+            let is_close_guil = match fa_layout {
+                PersianLayoutKind::Standard => matches!((ev.code, ev.shift), (KeyCode::Char('k'), true)),
+                PersianLayoutKind::Legacy => matches!((ev.code, ev.shift), (KeyCode::Char('l'), true)),
+            };
+            if is_close_guil {
+                let first = events[0];
+                let starts_with_open_guil = match fa_layout {
+                    PersianLayoutKind::Standard => {
+                        matches!((first.code, first.shift), (KeyCode::Char('l'), true))
+                    }
+                    PersianLayoutKind::Legacy => {
+                        matches!((first.code, first.shift), (KeyCode::Char('k'), true))
+                    }
+                };
+                return starts_with_open_guil && events.len() >= 3;
+            }
+            false
+        }
     }
 }

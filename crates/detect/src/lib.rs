@@ -11,11 +11,12 @@ use std::io;
 use std::path::Path;
 
 use core_types::{
-    ActionTier, AppConfig, Decision, DecisionReason, KeyEvent, Lang, PersianLayoutKind,
+    ActionTier, AppConfig, Decision, DecisionReason, KeyCode, KeyEvent, Lang, PersianLayoutKind,
 };
 use fst::Map;
 use guards::{check_hard_guards, ExceptionStore, GuardContext};
-use layout::{decode_events, decode_physical_ascii, strip_zwnj};
+use layout::keymaps::ascii_to_physical;
+use layout::{decode_events, strip_zwnj};
 use zeroize::Zeroize;
 
 /// External FST-backed EN and FA lexicons loaded from disk (never `include_bytes!`).
@@ -133,7 +134,15 @@ impl Detector {
         exceptions: &ExceptionStore,
     ) -> Decision {
         let decoded = decode_events(events, fa_layout, &self.cfg);
-        self.decide_decoded(&decoded, source_lang, ctx, exceptions)
+        let full = self.decide_decoded(&decoded, source_lang, ctx, exceptions);
+        if full.reason == DecisionReason::NoLexiconMatch {
+            if let Some(wrapped) =
+                self.try_detect_wrapped_punctuation(events, source_lang, fa_layout, ctx, exceptions)
+            {
+                return wrapped;
+            }
+        }
+        full
     }
 
     pub fn detect_ascii(
@@ -144,8 +153,86 @@ impl Detector {
         ctx: &GuardContext,
         exceptions: &ExceptionStore,
     ) -> Decision {
-        let decoded = decode_physical_ascii(raw, fa_layout, &self.cfg);
-        self.decide_decoded(&decoded, source_lang, ctx, exceptions)
+        let mut events = Vec::with_capacity(raw.len());
+        for c in raw.chars() {
+            let (code, shift) = ascii_to_physical(c);
+            events.push(KeyEvent {
+                code,
+                shift,
+                caps_lock: false,
+                ctrl: false,
+                alt: false,
+                alt_gr: false,
+                is_zwnj: false,
+                timestamp_ms: 0,
+            });
+        }
+        self.detect_events(&events, source_lang, fa_layout, ctx, exceptions)
+    }
+
+    /// Fallback invoked ONLY when full-token guards passed and full-token lexicon lookup missed
+    /// (`NoLexiconMatch`). Peels up to 2 leading/trailing neutral wrapper or sentence punctuation
+    /// keys (such as `()`, `«»`, `""`, `?`/`؟`, `!`, `.`, `:`), evaluates the inner core through
+    /// the full guard + lexicon pipeline, and re-attaches the outer marks with script-appropriate
+    /// punctuation mapping (`?` <-> `؟`).
+    fn try_detect_wrapped_punctuation(
+        &self,
+        events: &[KeyEvent],
+        source_lang: Lang,
+        fa_layout: PersianLayoutKind,
+        ctx: &GuardContext,
+        exceptions: &ExceptionStore,
+    ) -> Option<Decision> {
+        if events.len() < 2 {
+            return None;
+        }
+        let mut lead_n = 0usize;
+        let mut lead_out = String::new();
+        while lead_n < 2 && lead_n < events.len() {
+            let Some(mapped) = leading_edge_punct_for_target(&events[lead_n], source_lang, fa_layout)
+            else {
+                break;
+            };
+            lead_out.push(mapped);
+            lead_n += 1;
+        }
+
+        let mut trail_n = 0usize;
+        let mut trail_rev = Vec::with_capacity(2);
+        while trail_n < 2 && lead_n + trail_n < events.len() {
+            let idx = events.len() - 1 - trail_n;
+            let Some(mapped) = trailing_edge_punct_for_target(&events[idx], source_lang, fa_layout)
+            else {
+                break;
+            };
+            trail_rev.push(mapped);
+            trail_n += 1;
+        }
+
+        if lead_n == 0 && trail_n == 0 {
+            return None;
+        }
+        let core_events = &events[lead_n..events.len() - trail_n];
+        if core_events.is_empty() {
+            return None;
+        }
+
+        let core_decoded = decode_events(core_events, fa_layout, &self.cfg);
+        let mut core_dec = self.decide_decoded(&core_decoded, source_lang, ctx, exceptions);
+        if !matches!(core_dec.tier, ActionTier::AutoFix | ActionTier::OfferTab) {
+            return None;
+        }
+
+        let core_repl = core_dec.replacement.take()?;
+        let mut full_repl =
+            String::with_capacity(lead_out.len() + core_repl.len() + trail_rev.len() * 3);
+        full_repl.push_str(&lead_out);
+        full_repl.push_str(&core_repl);
+        for ch in trail_rev.into_iter().rev() {
+            full_repl.push(ch);
+        }
+        core_dec.replacement = Some(full_repl);
+        Some(core_dec)
     }
 
     fn decide_decoded(
@@ -208,7 +295,10 @@ impl Detector {
                     Lang::Fa => decoded.fa_normalized.clone(),
                     Lang::En => decoded.en.clone(),
                 };
-                if letter_count == 2 {
+                if letter_count == 2
+                    && !(target_lang == Lang::Fa
+                        && is_unambiguous_leading_punct_fa_2char(decoded, tz))
+                {
                     return Decision {
                         tier: ActionTier::OfferTab,
                         target: Some(target_lang),
@@ -237,6 +327,95 @@ impl Detector {
     }
 }
 
+/// Top-frequency 2-letter Persian words starting with unshifted `;` or `]` (or `[;`), such as
+/// `;i` (`که`), `;d` (`کی`), `]d` (`چی`), `]i` (`چه`), `;k` (`کن`), `;l` (`کم`), `];` (`چک`), `[;` (`جک`).
+/// Pure ASCII 2-letter CLI tokens (`fn`, `ls`), trailing-comma/semicolon code/math tokens
+/// (`v,`, `k,`, `d;`), and shifted emoticons (`;D`, `;P`) remain excluded from silent `AutoFix`.
+#[inline]
+fn is_unambiguous_leading_punct_fa_2char(decoded: &core_types::DecodedPair, tz: u16) -> bool {
+    if tz < 5000 || !decoded.en.is_ascii() || decoded.en.len() != 2 {
+        return false;
+    }
+    if decoded.shift_flags.iter().any(|&s| s) {
+        return false;
+    }
+    let b = decoded.en.as_bytes();
+    (matches!(b[0], b';' | b']') && (b[1].is_ascii_lowercase() || b[1] == b';'))
+        || (b[0] == b'[' && b[1] == b';')
+}
+
+/// Maps a leading wrapper punctuation key (produced in `source_lang`) to the corresponding
+/// punctuation char to preserve in the target language.
+#[inline]
+fn leading_edge_punct_for_target(
+    ev: &KeyEvent,
+    source_lang: Lang,
+    fa_layout: PersianLayoutKind,
+) -> Option<char> {
+    if ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
+        return None;
+    }
+    match source_lang {
+        Lang::En => match (ev.code, ev.shift) {
+            (KeyCode::Char('9'), true) => Some('('),
+            (KeyCode::Char('\''), true) => Some('"'),
+            _ => None,
+        },
+        Lang::Fa => match (ev.code, ev.shift, fa_layout) {
+            (KeyCode::Char('0'), true, _) => Some('('),
+            (KeyCode::Char('9'), true, _) => Some(')'),
+            (KeyCode::Char('l'), true, PersianLayoutKind::Standard)
+            | (KeyCode::Char('k'), true, PersianLayoutKind::Legacy) => Some('«'),
+            (KeyCode::Char('k'), true, PersianLayoutKind::Standard)
+            | (KeyCode::Char('l'), true, PersianLayoutKind::Legacy) => Some('»'),
+            (KeyCode::Char('\''), true, PersianLayoutKind::Legacy) => Some('"'),
+            (KeyCode::Char('\''), true, PersianLayoutKind::Standard) => Some('؛'),
+            _ => None,
+        },
+    }
+}
+
+/// Maps a trailing wrapper/sentence punctuation key (produced in `source_lang`) to the
+/// corresponding punctuation char in the target language (`?` <-> `؟`).
+#[inline]
+fn trailing_edge_punct_for_target(
+    ev: &KeyEvent,
+    source_lang: Lang,
+    fa_layout: PersianLayoutKind,
+) -> Option<char> {
+    if ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
+        return None;
+    }
+    match source_lang {
+        Lang::En => match (ev.code, ev.shift) {
+            (KeyCode::Char('0'), true) => Some(')'),
+            (KeyCode::Char('\''), true) => Some('"'),
+            (KeyCode::Char('/'), true) => Some('؟'),
+            (KeyCode::Char('1'), true) => Some('!'),
+            (KeyCode::Char('.'), false) => Some('.'),
+            (KeyCode::Char(';'), true) => Some(':'),
+            _ => None,
+        },
+        Lang::Fa => match (ev.code, ev.shift, fa_layout) {
+            (KeyCode::Char('9'), true, _) => Some(')'),
+            (KeyCode::Char('0'), true, _) => Some('('),
+            (KeyCode::Char('k'), true, PersianLayoutKind::Standard)
+            | (KeyCode::Char('l'), true, PersianLayoutKind::Legacy) => Some('»'),
+            (KeyCode::Char('l'), true, PersianLayoutKind::Standard)
+            | (KeyCode::Char('k'), true, PersianLayoutKind::Legacy) => Some('«'),
+            (KeyCode::Char('/'), true, _) => Some('?'),
+            (KeyCode::Char('1'), true, _) => Some('!'),
+            (KeyCode::Char('.'), false, _) => Some('.'),
+            (KeyCode::Char(';'), true, _) => Some(':'),
+            (KeyCode::Char('\''), true, PersianLayoutKind::Legacy) => Some('"'),
+            (KeyCode::Char('\''), true, PersianLayoutKind::Standard) => Some(';'),
+            (KeyCode::Char('7'), true, PersianLayoutKind::Standard)
+            | (KeyCode::Char('t'), true, PersianLayoutKind::Legacy) => Some(','),
+            _ => None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,12 +433,12 @@ mod tests {
         // OpenSubtitles `en_50k.txt` omits them (see Phase 1 permissive tech-term supplement in docs/architecture.md).
         fs::write(
             &en_tsv,
-            "hello\t6500\nof\t7090\nan\t6301\nhi\t5645\ndo\t6785\nid\t4366\nis\t6900\nfad\t3500\nand\t7164\nfun\t5359\nleg\t4746\nlock\t4747\ndocker\t4200\ngithub\t4300\niphone\t4900\napi\t4600\nhello\t6600\n",
+            "hello\t6500\nof\t7090\nan\t6301\nhi\t5645\ndo\t6785\nid\t4366\nis\t6900\nfad\t3500\nand\t7164\nfun\t5359\nleg\t4746\nlock\t4747\ndocker\t4200\ngithub\t4300\niphone\t4900\napi\t4600\nlinux\t4500\ndeadline\t3769\nhello\t6600\n",
         )
         .unwrap();
         fs::write(
             &fa_tsv,
-            "سلام\t6700\nچطوری\t5400\nشکل\t5500\nخوبی\t5800\nپشت\t5200\nمیخوام\t5900\nپروژه\t4900\nرژیم\t4600\nقرآن\t4700\nمسئله\t5100\nخب\t6538\nشد\t6234\nاه\t5445\nیخ\t4872\nهی\t6177\nهس\t4100\nبشی\t5000\nشدی\t5701\nبعد\t6065\nمثل\t6197\nمخزن\t4063\nو\t7000\nبد\t5900\nمس\t4500\nمد\t4425\nحس\t5300\nپی\t5100\nپر\t5000\nبه\t7232\n",
+            "سلام\t6700\nچطوری\t5400\nشکل\t5500\nخوبی\t5800\nپشت\t5200\nمیخوام\t5900\nپروژه\t4900\nرژیم\t4600\nقرآن\t4700\nمسئله\t5100\nخب\t6538\nشد\t6234\nاه\t5445\nیخ\t4872\nهی\t6177\nهس\t4100\nبشی\t5000\nشدی\t5701\nبعد\t6065\nمثل\t6197\nمخزن\t4063\nو\t7000\nبد\t5900\nمس\t4500\nمد\t4425\nحس\t5300\nپی\t5100\nپر\t5000\nبه\t7232\nکی\t6145\nکه\t7370\nچی\t6713\nرو\t7305\nتو\t7164\nیک\t6397\nهست\t6212\n",
         )
         .unwrap();
 
@@ -428,5 +607,76 @@ mod tests {
         let lex_dup = Lexicon::load_with_supplement(&en_fst, &fa_fst, Some(&dup_supp))
             .expect("load dup supplement");
         assert_eq!(lex_dup.lookup_en_lower("docker"), Some(2360));
+    }
+
+    #[test]
+    fn test_wrapping_and_trailing_punctuation_recovers_both_directions_safely() {
+        let det = test_detector("punct");
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        // EN -> FA trailing ? / ! / . and wrapping () / ""
+        let q = det.detect_ascii("isj?", Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(q.tier, ActionTier::AutoFix, "isj? should AutoFix: {q:?}");
+        assert_eq!(q.replacement.as_deref(), Some("هست؟"));
+
+        let bang = det.detect_ascii("sghl!", Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(bang.tier, ActionTier::AutoFix);
+        assert_eq!(bang.replacement.as_deref(), Some("سلام!"));
+
+        let dot = det.detect_ascii("sghl.", Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(dot.tier, ActionTier::AutoFix);
+        assert_eq!(dot.replacement.as_deref(), Some("سلام."));
+
+        let parens_fa = det.detect_ascii("(sghl)", Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(parens_fa.tier, ActionTier::AutoFix);
+        assert_eq!(parens_fa.replacement.as_deref(), Some("(سلام)"));
+
+        // FA -> EN guillemets «اثممخ» (Shift+L='«', hello, Shift+K='»' on ISIRI 9147) and parens (اثممخ) (Shift+0='(', hello, Shift+9=')')
+        let guil = det.detect_ascii("LhelloK", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(guil.tier, ActionTier::AutoFix, "«اثممخ» should AutoFix: {guil:?}");
+        assert_eq!(guil.target, Some(Lang::En));
+        assert_eq!(guil.replacement.as_deref(), Some("«hello»"));
+
+        let parens_en = det.detect_ascii(")hello(", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(parens_en.tier, ActionTier::AutoFix, "(اثممخ) should AutoFix: {parens_en:?}");
+        assert_eq!(parens_en.replacement.as_deref(), Some("(hello)"));
+
+        let fa_q = det.detect_ascii("hello?", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(fa_q.tier, ActionTier::AutoFix);
+        assert_eq!(fa_q.replacement.as_deref(), Some("hello?"));
+
+        // Full-token Linux (`«هدعء` = Shift+L + inux on FA) MUST NOT strip '«' — must recover "Linux"!
+        let linux = det.detect_ascii("Linux", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(linux.tier, ActionTier::AutoFix);
+        assert_eq!(linux.replacement.as_deref(), Some("Linux"));
+
+        // Valid words with punctuation & code/secrets stay PassThrough!
+        for safe in ["hello?", "(hello)", "P@ssw0rd!", "https://github.com", "github.com", "v1.2.3", "myFunc."] {
+            let d = det.detect_ascii(safe, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_ne!(d.tier, ActionTier::AutoFix, "{safe:?} must NEVER AutoFix: {d:?}");
+        }
+        let valid_fa_guil = det.detect_ascii("LsghlK", Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+        assert_eq!(valid_fa_guil.tier, ActionTier::PassThrough);
+    }
+
+    #[test]
+    fn test_leading_semicolon_bracket_2char_fa_autofixes_while_trailing_comma_and_emoticons_do_not() {
+        let det = test_detector("twochar_punct");
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        // Unambiguous leading ';' / ']' 2-char Persian words (کی، که، چی) AutoFix cleanly.
+        for (raw, expected) in [(";d", "کی"), (";i", "که"), ("]d", "چی")] {
+            let d = det.detect_ascii(raw, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "{raw:?} should AutoFix to {expected}: {d:?}");
+            assert_eq!(d.replacement.as_deref(), Some(expected));
+        }
+
+        // Trailing comma/semicolon (for k, v / return d;) and winking emoticon `;D` MUST NOT AutoFix!
+        for unsafe_tok in ["v,", "j,", "d;", ";D", "fn", "ls"] {
+            let d = det.detect_ascii(unsafe_tok, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_ne!(d.tier, ActionTier::AutoFix, "{unsafe_tok:?} must NOT AutoFix: {d:?}");
+        }
     }
 }

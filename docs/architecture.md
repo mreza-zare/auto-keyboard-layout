@@ -8,15 +8,15 @@
 
 ## ۱. وضعیت فعلی مخزن
 
-**فاز ۰ (`core-types`, `layout`, `guards`, `detect`, `akl-cli`, `model/`, `data/`) و هسته‌ی فاز ۱ (`engine`, `platform-win`, `app-tray` / `akl-tray.exe`, مکمل `MIT` اصطلاحات فنی و `bip39_en.txt`) پیاده‌سازی و تأیید شده‌اند** (شاخه‌ی `feat/phase-1-windows-core`؛ QA زنده‌ی ۸ اپلیکیشن روی ویندوز در انتظار اجرای دستی است — فازهای ۲ و ۳ `planned` هستند).
+**فاز ۰ (`core-types`, `layout`, `guards`, `detect`, `akl-cli`, `model/`, `data/`) و هسته‌ی فاز ۱ (`engine`, `platform-win`, `app-tray` / `akl-tray.exe`, مکمل `MIT` اصطلاحات فنی، `bip39_en.txt`، پشتیبانی علائم نگارشی/پرانتز/گیومه، واژه‌های ۲حرفیِ بدون ابهام `;`/`]` و `Auto-Return`) روی `main` پیاده‌سازی و تأیید شده‌اند** (QA زنده‌ی ۸ اپلیکیشن روی ویندوز در جریان است — فازهای ۲ و ۳ `planned` هستند).
 
 - **نتایج اندازه‌گیری‌شده‌ی فاز ۰ و ۱:**
   - واژه‌نامه‌ها (جدا تحت `CC BY-SA 4.0`، بدون `include_bytes!`): `en.fst` **46,693** ورودی · `fa.fst` **37,407** ورودی (`19,703` اصلاح عربی/کثیف، `11,792` ادغام تکراری، `801` حذف نویز) + مکمل جداگانه‌ی `MIT OR Apache-2.0` (`data/en_tech_supplement.tsv`) برای اصطلاحات فنی (`api`, `github`, `sdk`, `cfg`, `svg`, ...) + `data/bip39_en.txt` (`MIT`، `2048` کلمه)
   - برخوردهای واقعی `EN × FA`: **`ISIRI 9147`: 370** (`342` بدون Shift، `44` مختص Standard) · **`Legacy`: 330** (`310` بدون Shift، `4` مختص Legacy)
-  - ارزیابی آفلاین و تست‌ها (`--release`): **`Golden: 56/56` · `Zero-FP: 93/93` · Rust tests `81 passed, 1 ignored` (تست لایو `0x0429`) · Python tests `5/5`**
+  - ارزیابی آفلاین و تست‌ها (`--release`): **`Golden: 64/64` · `Zero-FP: 101/101` · Rust tests `85 passed, 1 ignored` (تست لایو `0x0429`) · Python tests `5/5`**
   - بنچمارک (`--release`, `200,000` تکرار):
     - **`KeyGate::evaluate` (تصمیم lock-free داخل `platform-win`، بدون سربار OS hook dispatch / `try_send` / `CallNextHookEx`):** `avg = 0.074 µs` · `p99 = 0.100 µs` (سقف: `avg` و `p99 ≤ 6.5 µs`)
-    - **`akl bench --iters 200000` (`Detector::detect_events` روی ترد کارگر، شامل decode + normalizer + guards + FST + tech supplement):** `avg = 1.760 µs` · `p50 = 1.700 µs` · `p95 = 2.900 µs` · `p99 = 3.300 µs` (سقف: `avg ≤ 6.5 µs`، `p99 ≤ 20.0 µs`)
+    - **`akl bench --iters 200000` (`Detector::detect_events` روی ترد کارگر، شامل decode + normalizer + guards + FST + tech supplement):** `avg = 1.608 µs` · `p50 = 1.500 µs` · `p95 = 2.700 µs` · `p99 = 3.100 µs` (سقف: `avg ≤ 6.5 µs`، `p99 ≤ 20.0 µs`)
   - باینری Release: `target\release\akl-tray.exe` (`1,104,896` بایت ≈ `1.05 MiB`، صفر `include_bytes!`).
   - جزئیات اجرا، نکات بنچمارک و چک‌لیست QA زنده‌ی ۸ اپلیکیشن در [operations.md](operations.md).
 

@@ -30,10 +30,14 @@ mod tests {
         let en_fst = dir.join("en.fst");
         let fa_fst = dir.join("fa.fst");
 
-        fs::write(&en_tsv, "hello\t6500\nof\t7090\nan\t6301\n").unwrap();
+        fs::write(
+            &en_tsv,
+            "hello\t6500\nof\t7090\nan\t6301\ndeadline\t3769\ntomorrow\t4100\n",
+        )
+        .unwrap();
         fs::write(
             &fa_tsv,
-            "سلام\t6700\nخوب\t6400\nبه\t7232\nو\t7000\nاز\t6800\nآن\t6500\nپشت\t5200\n",
+            "سلام\t6700\nخوب\t6400\nبه\t7232\nو\t7000\nاز\t6800\nآن\t6500\nپشت\t5200\nکی\t6145\nهست\t6212\n",
         )
         .unwrap();
 
@@ -764,5 +768,224 @@ mod tests {
         // Pushing past 256 bytes evicts and zeroes the remaining entry.
         stack.append_tail(&"c".repeat(MAX_UNDO_TAIL_BYTES));
         assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn test_closing_punctuation_triggers_immediate_autofix_without_space() {
+        let det = test_detector("closing_punct");
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+        let app = AppProfile::for_kind(AppKind::Standard);
+        let mut eng = Phase1Engine::new();
+
+        for (i, c) in "isj".chars().enumerate() {
+            assert_eq!(
+                eng.on_key_event(
+                    key_ascii(c, 100 + i as u64),
+                    Lang::En,
+                    0x0409_0409,
+                    0x0429_0429,
+                    PersianLayoutKind::Standard,
+                    &app,
+                    &ctx,
+                    &det,
+                    &ex,
+                    100 + i as u64,
+                ),
+                EngineAction::PassThrough
+            );
+        }
+        let act_q = eng.on_key_event(
+            key_ascii('?', 110),
+            Lang::En,
+            0x0409_0409,
+            0x0429_0429,
+            PersianLayoutKind::Standard,
+            &app,
+            &ctx,
+            &det,
+            &ex,
+            110,
+        );
+        assert_eq!(
+            act_q,
+            EngineAction::AutoReplace {
+                span: DeleteSpan::of("isj?"),
+                text: "هست؟".to_owned(),
+                target_lang: Lang::Fa,
+                target_hkl: 0x0429_0429,
+                trailing_space: false,
+            }
+        );
+
+        let undo = eng.on_undo_hotkey().expect("undo closing punct");
+        assert_eq!(
+            undo,
+            EngineAction::UndoReplace {
+                span: DeleteSpan::of("هست؟"),
+                text: "isj?".to_owned(),
+                restore_lang: Lang::En,
+                restore_hkl: 0x0409_0409,
+                trailing_space: false,
+            }
+        );
+
+        // Typing «اثممخ» (Shift+L, h, e, l, l, o, Shift+K) on FA triggers immediate AutoReplace("«hello»") on '»'!
+        for (i, c) in "Lhello".chars().enumerate() {
+            assert_eq!(
+                eng.on_key_event(
+                    key_ascii(c, 200 + i as u64),
+                    Lang::Fa,
+                    0x0429_0429,
+                    0x0429_0429,
+                    PersianLayoutKind::Standard,
+                    &app,
+                    &ctx,
+                    &det,
+                    &ex,
+                    200 + i as u64,
+                ),
+                EngineAction::PassThrough
+            );
+        }
+        let act_guil = eng.on_key_event(
+            key_ascii('K', 210),
+            Lang::Fa,
+            0x0429_0429,
+            0x0429_0429,
+            PersianLayoutKind::Standard,
+            &app,
+            &ctx,
+            &det,
+            &ex,
+            210,
+        );
+        assert_eq!(
+            act_guil,
+            EngineAction::AutoReplace {
+                span: DeleteSpan::of("«اثممخ»"),
+                text: "«hello»".to_owned(),
+                target_lang: Lang::En,
+                target_hkl: 0,
+                trailing_space: false,
+            }
+        );
+    }
+
+    #[test]
+    fn test_auto_return_keeps_fa_layout_after_single_embedded_en_word_and_releases_on_second() {
+        let det = test_detector("auto_return");
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+        let app = AppProfile::for_kind(AppKind::Standard);
+        let mut eng = Phase1Engine::new();
+        let fa_hkl = 0x0429_0429;
+
+        // 1. Valid Persian word "سلام " on FA establishes FA base sentence.
+        for c in "sghl".chars() {
+            eng.on_key_event(
+                key_ascii(c, 100),
+                Lang::Fa,
+                fa_hkl,
+                fa_hkl,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                100,
+            );
+        }
+        assert_eq!(
+            eng.on_key_event(
+                key_ascii(' ', 110),
+                Lang::Fa,
+                fa_hkl,
+                fa_hkl,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                110,
+            ),
+            EngineAction::PassThrough
+        );
+
+        // 2. Embedded English word "deadline " on FA -> Auto-Return keeps fa_hkl!
+        for c in "deadline".chars() {
+            eng.on_key_event(
+                key_ascii(c, 200),
+                Lang::Fa,
+                fa_hkl,
+                fa_hkl,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                200,
+            );
+        }
+        let act1 = eng.on_key_event(
+            key_ascii(' ', 210),
+            Lang::Fa,
+            fa_hkl,
+            fa_hkl,
+            PersianLayoutKind::Standard,
+            &app,
+            &ctx,
+            &det,
+            &ex,
+            210,
+        );
+        assert_eq!(
+            act1,
+            EngineAction::AutoReplace {
+                span: DeleteSpan::of("یثشیمهدث "),
+                text: "deadline".to_owned(),
+                target_lang: Lang::En,
+                target_hkl: fa_hkl,
+                trailing_space: true,
+            }
+        );
+
+        // 3. Second consecutive EN word "tomorrow " releases Auto-Return -> switches to EN (0)!
+        for c in "tomorrow".chars() {
+            eng.on_key_event(
+                key_ascii(c, 300),
+                Lang::Fa,
+                fa_hkl,
+                fa_hkl,
+                PersianLayoutKind::Standard,
+                &app,
+                &ctx,
+                &det,
+                &ex,
+                300,
+            );
+        }
+        let act2 = eng.on_key_event(
+            key_ascii(' ', 310),
+            Lang::Fa,
+            fa_hkl,
+            fa_hkl,
+            PersianLayoutKind::Standard,
+            &app,
+            &ctx,
+            &det,
+            &ex,
+            310,
+        );
+        assert_eq!(
+            act2,
+            EngineAction::AutoReplace {
+                span: DeleteSpan::of("فخپخققخص "),
+                text: "tomorrow".to_owned(),
+                target_lang: Lang::En,
+                target_hkl: 0,
+                trailing_space: true,
+            }
+        );
     }
 }
