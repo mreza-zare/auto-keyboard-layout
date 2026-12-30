@@ -1,5 +1,8 @@
+pub mod caret;
 pub mod clipboard;
+pub mod hook;
 pub mod inject;
+pub mod keygate;
 pub mod keymap_win;
 pub mod memory;
 pub mod safety;
@@ -23,16 +26,22 @@ pub struct RawHookEvent {
     pub timestamp_ms: u64,
 }
 
+pub use caret::{filter_caret_rect, probe_caret, CaretRect};
 pub use clipboard::{
     classify_clipboard_formats, convert_selection_via_clipboard, ClipboardGuardError,
     ClipboardInjectCtx, ClipboardPolicy, CLIPBOARD_COPY_WAIT_MS, PASTE_SETTLE_MS,
     TIMER_LATE_CLIP_MS,
 };
+pub use hook::{HookControlEvent, HookError, HookHandle};
 pub use inject::{
     build_chromium_split_chunks, build_modifier_release_with_mask, build_send_input_batches,
     inject_replacement, raw_hook_event_to_input_item, InjectError, InputBatch, InputItem,
     ModifierState, CHROMIUM_CHUNK_GAP_MS, NOTEPAD_CHAR_PACE_MS, NOTEPAD_DELETE_GAP_MS,
     OWN_KEY_TAG, REPLAYED_KEY_TAG, SMTO_ABORTIFHUNG_MS, VK_MENU_MASK,
+};
+pub use keygate::{
+    GateDecision, HotkeyKind, KeyGate, ALTGR_FAKE_LCTRL_SCAN, FOREIGN_BURST_COUNT,
+    FOREIGN_BURST_WINDOW_MS, HOLD_REPLAY_MAX_MS,
 };
 pub use keymap_win::{
     active_lang_and_fa_layout, dedup_target_hwnds, detect_installed_persian_layouts,
