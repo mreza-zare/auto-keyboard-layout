@@ -400,6 +400,67 @@
       "max_extra_keys": 0
     },
     {
+      "id": "SCEN-HYB-001",
+      "category": "hybrid_en_fa_morphology",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "English Noun + Persian plural/possessive (startupها, toolمان) in Persian sentence",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "hdk startupih fh toollhk ;hv ld;kk ",
+      "expected_screen": "این startupها با toolمان کار میکنن ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-HYB-002",
+      "category": "hybrid_en_fa_morphology",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "English Noun + Persian 'ی' (mindsetی) and Adjective + تر/ترین (repeatableتر, thinترین)",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "d; mindsetd repeatablejv , thinjvdk nhvdl ",
+      "expected_screen": "یک mindsetی repeatableتر و thinترین داریم ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-HYB-003",
+      "category": "hybrid_en_fa_morphology",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Hybrid ZWNJ variants (startup‌ها, mindset‌ی) and punctuated (startupها؟) from FA",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "startupBih mindsetBd startupih?",
+      "expected_screen": "startup\u200cها mindset\u200cی startupها؟",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-HYB-004",
+      "category": "hybrid_en_fa_morphology",
+      "status": "active",
+      "app_profile": "chat",
+      "title": "Hybrid EN+FA multi-letter suffixes (startupها, toolمان, repeatableتر) recover even from EN start",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "startupih toollhk repeatablejv thinjvdk ",
+      "expected_screen": "startupها toolمان repeatableتر thinترین ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-HYB-005",
+      "category": "zero_fp_safety",
+      "status": "active",
+      "app_profile": "standard",
+      "title": "Linux daemons & abbreviations (systemd, dockerd, fullhd) on EN must NEVER become hybrid FA",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "systemd dockerd fullhd ",
+      "expected_screen": "systemd dockerd fullhd ",
+      "max_extra_keys": 0,
+      "max_auto_fixes": 0
+    },
+    {
       "id": "SCEN-PUNCT-001",
       "category": "punctuation_and_wrappers",
       "status": "active",

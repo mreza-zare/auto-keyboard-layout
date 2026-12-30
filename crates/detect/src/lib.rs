@@ -339,7 +339,10 @@ impl Detector {
         let full = self.decide_decoded(&decoded, source_lang, ctx, exceptions);
         let allow_wrapped_retry = full.reason == DecisionReason::NoLexiconMatch
             || (full.reason == DecisionReason::Guard(ShieldReason::HighEntropy)
-                && !is_hard_secret_format(&decoded.en));
+                && !is_hard_secret_format(&decoded.en))
+            || (source_lang == Lang::En
+                && full.reason == DecisionReason::Guard(ShieldReason::CodeIdentifier)
+                && decoded.en.contains('B'));
         if allow_wrapped_retry {
             if let Some(wrapped) =
                 self.try_detect_wrapped_punctuation(events, source_lang, fa_layout, ctx, exceptions)
@@ -354,7 +357,106 @@ impl Detector {
                 return slashed;
             }
         }
+        let allow_hybrid = full.reason == DecisionReason::NoLexiconMatch
+            || (source_lang == Lang::En
+                && full.reason == DecisionReason::Guard(ShieldReason::CodeIdentifier)
+                && decoded.en.contains('B'))
+            || (source_lang == Lang::Fa
+                && full.reason == DecisionReason::Guard(ShieldReason::HighEntropy)
+                && !is_hard_secret_format(&decoded.en));
+        if allow_hybrid {
+            if let Some(hybrid) =
+                self.try_detect_en_fa_hybrid(events, source_lang, fa_layout, ctx, exceptions)
+            {
+                return hybrid;
+            }
+        }
         full
+    }
+
+    /// Detects bilingual Persian-inflected English words (`startupها`, `mindsetی`, `toolمان`,
+    /// `repeatableتر`, `thinترین`, and ZWNJ variants like `startup‌ها` / `mindset‌ی`).
+    ///
+    /// Safety rules:
+    /// - Runs ONLY after full-token lookup and hard-secret/format guards.
+    /// - Unambiguous multi-letter suffixes (`ها/های/هایی/هام/هات/هاش/هامون/هاتون/هاشون`,
+    ///   `مان/تان/شان/مون/تون/شون`, `تر/ترین/تری`) apply on both `Lang::Fa` and `Lang::En`.
+    /// - Single-letter / vowel-initial suffixes (`ی/م/ت/ش`, `ام/ات/اش/ای/ایم/اید/اند`) apply ONLY
+    ///   on `Lang::Fa` or when separated by an explicit ZWNJ, preventing EN false positives such as
+    ///   `systemd`, `dockerd`, or `fullhd`.
+    /// - Always returns `target: Some(Lang::Fa)` so `Auto-Return` keeps the Persian layout active.
+    fn try_detect_en_fa_hybrid(
+        &self,
+        events: &[KeyEvent],
+        source_lang: Lang,
+        fa_layout: PersianLayoutKind,
+        ctx: &GuardContext,
+        exceptions: &ExceptionStore,
+    ) -> Option<Decision> {
+        if events.len() < 4
+            || ctx.is_password_field
+            || ctx.is_password_manager
+            || ctx.manual_switch_protected
+            || ctx.seed_phrase_window
+        {
+            return None;
+        }
+        let full_dec = decode_events(events, fa_layout, &self.cfg);
+        if exceptions.contains_normalized(&full_dec.en)
+            || exceptions.contains_normalized(&full_dec.fa_normalized)
+            || is_hard_secret_format(&full_dec.en)
+            || guards::classify_format_shield(&full_dec, source_lang).is_some()
+        {
+            return None;
+        }
+
+        // Longest English stem first (`startup` before `start`).
+        for split in (3..events.len()).rev() {
+            let left_dec = decode_events(&events[..split], fa_layout, &self.cfg);
+            let stem_en = left_dec.en.as_str();
+            if stem_en.len() < 3
+                || !is_valid_hybrid_en_stem(stem_en)
+                || exceptions.contains_normalized(stem_en)
+            {
+                continue;
+            }
+            let Some(en_z) = self.lexicon.lookup_en_any_case(stem_en) else {
+                continue;
+            };
+            if en_z < 2200 {
+                continue;
+            }
+
+            let right_dec = decode_events(&events[split..], fa_layout, &self.cfg);
+            let has_zwnj = right_dec.fa.starts_with('\u{200c}');
+            let fa_suf = right_dec.fa_normalized.as_str();
+            if fa_suf.is_empty() {
+                continue;
+            }
+            let allowed = is_unambiguous_hybrid_fa_suffix(fa_suf)
+                || ((source_lang == Lang::Fa || has_zwnj) && is_fa_only_hybrid_suffix(fa_suf));
+            if !allowed {
+                continue;
+            }
+
+            let mut combined =
+                String::with_capacity(stem_en.len() + fa_suf.len() + if has_zwnj { 3 } else { 0 });
+            combined.push_str(stem_en);
+            if has_zwnj {
+                combined.push('\u{200c}');
+            }
+            combined.push_str(fa_suf);
+            return Some(Decision {
+                tier: ActionTier::AutoFix,
+                target: Some(Lang::Fa),
+                replacement: Some(combined),
+                reason: DecisionReason::SingleLangLexiconMatch,
+                en_zipf: Some(en_z),
+                fa_zipf: None,
+                confidence: Some((en_z as f32) / 9000.0),
+            });
+        }
+        None
     }
 
     /// Fallback for single-slash bilingual/paired tokens (`نظرت/تصمیمت`, `پروژه/فایل`, `input/output`)
@@ -517,7 +619,28 @@ impl Detector {
             return Some(core_dec);
         }
         if !matches!(core_dec.tier, ActionTier::AutoFix | ActionTier::OfferTab) {
-            return None;
+            if let Some(hybrid) =
+                self.try_detect_en_fa_hybrid(core_events, source_lang, fa_layout, ctx, exceptions)
+            {
+                core_dec = hybrid;
+            } else {
+                return None;
+            }
+        }
+
+        // Re-map trailing punctuation when a hybrid EN+FA word typed on `Lang::Fa` targets `Lang::Fa`
+        // so `startupها؟` keeps Persian `؟` and `startupها،` keeps Persian `،`.
+        let effective_target = core_dec.target.unwrap_or(match source_lang {
+            Lang::En => Lang::Fa,
+            Lang::Fa => Lang::En,
+        });
+        if source_lang == Lang::Fa && effective_target == Lang::Fa && trail_n > 0 {
+            trail_rev.clear();
+            for offset in 0..trail_n {
+                let idx = events.len() - 1 - offset;
+                let mapped = trailing_edge_punct_keep_fa(&events[idx], fa_layout, has_leading_quote)?;
+                trail_rev.push(mapped);
+            }
         }
 
         let core_repl = core_dec.replacement.take()?;
@@ -725,6 +848,81 @@ fn trailing_edge_punct_for_target(
             _ => None,
         },
     }
+}
+
+/// Maps trailing punctuation when both `source_lang` and `target_lang` are `Lang::Fa`
+/// (e.g., hybrid `startupها؟`, `(repeatableتر)`, `startupها،`).
+#[inline]
+fn trailing_edge_punct_keep_fa(
+    ev: &KeyEvent,
+    fa_layout: PersianLayoutKind,
+    has_leading_quote: bool,
+) -> Option<char> {
+    if ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj {
+        return None;
+    }
+    match (ev.code, ev.shift, fa_layout) {
+        (KeyCode::Char('9'), true, _) | (KeyCode::Char('0'), true, _) => Some(')'),
+        (KeyCode::Char('k'), true, PersianLayoutKind::Standard)
+        | (KeyCode::Char('l'), true, PersianLayoutKind::Legacy)
+        | (KeyCode::Char('l'), true, PersianLayoutKind::Standard)
+        | (KeyCode::Char('k'), true, PersianLayoutKind::Legacy) => Some('»'),
+        (KeyCode::Char('/'), true, _) => Some('؟'),
+        (KeyCode::Char('1'), true, _) => Some('!'),
+        (KeyCode::Char('.'), false, _) => Some('.'),
+        (KeyCode::Char(';'), true, _) => Some(':'),
+        (KeyCode::Char('\''), true, PersianLayoutKind::Legacy) => Some('"'),
+        (KeyCode::Char('\''), true, PersianLayoutKind::Standard) => {
+            Some(if has_leading_quote { '"' } else { '؛' })
+        }
+        (KeyCode::Char('7'), true, PersianLayoutKind::Standard)
+        | (KeyCode::Char('t'), true, PersianLayoutKind::Legacy) => Some('،'),
+        _ => None,
+    }
+}
+
+#[inline]
+fn is_valid_hybrid_en_stem(stem: &str) -> bool {
+    let bytes = stem.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    bytes.iter().all(|&b| b.is_ascii_alphabetic() || b == b'-')
+}
+
+/// Multi-letter Persian suffixes that never collide with valid English word endings.
+#[inline]
+fn is_unambiguous_hybrid_fa_suffix(suf: &str) -> bool {
+    matches!(
+        suf,
+        "ها" | "های"
+            | "هایی"
+            | "هام"
+            | "هات"
+            | "هاش"
+            | "هامون"
+            | "هاتون"
+            | "هاشون"
+            | "مان"
+            | "تان"
+            | "شان"
+            | "مون"
+            | "تون"
+            | "شون"
+            | "تر"
+            | "ترین"
+            | "تری"
+    )
+}
+
+/// Single-letter or vowel-initial Persian suffixes restricted to `Lang::Fa` or explicit ZWNJ
+/// to keep English daemons/abbreviations (`systemd`, `dockerd`, `fullhd`) 100% Zero-FP.
+#[inline]
+fn is_fa_only_hybrid_suffix(suf: &str) -> bool {
+    matches!(
+        suf,
+        "ی" | "م" | "ت" | "ش" | "ام" | "ات" | "اش" | "ای" | "ایم" | "اید" | "اند"
+    )
 }
 
 #[cfg(test)]
@@ -1094,6 +1292,68 @@ mod tests {
         for safe in ["example.com/sign", "#define", "#123", "src/main.rs", ":)"] {
             let d = det.detect_ascii(safe, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
             assert_ne!(d.tier, ActionTier::AutoFix, "{safe:?} must NOT AutoFix: {d:?}");
+        }
+    }
+
+    #[test]
+    fn test_hybrid_english_stem_with_persian_suffixes_and_zero_fp_guards() {
+        let dir = std::env::temp_dir().join("akl_detect_test_hybrid");
+        let _ = fs::create_dir_all(&dir);
+        let en_tsv = dir.join("en.tsv");
+        let fa_tsv = dir.join("fa.tsv");
+        let en_fst = dir.join("en.fst");
+        let fa_fst = dir.join("fa.fst");
+
+        fs::write(
+            &en_tsv,
+            "startup\t2649\nmindset\t2946\ntool\t4069\nrepeatable\t3500\nthin\t4324\nsystem\t5000\nfull\t5200\n",
+        )
+        .unwrap();
+        fs::write(&fa_tsv, "سلام\t6700\n").unwrap();
+        build_fst_from_tsv(&en_tsv, &en_fst).unwrap();
+        build_fst_from_tsv(&fa_tsv, &fa_fst).unwrap();
+        let lex = Lexicon::load_from_paths(&en_fst, &fa_fst).unwrap();
+        let det = Detector::new(lex, AppConfig::default());
+        let ex = ExceptionStore::new();
+        let ctx = GuardContext::default();
+
+        // All 4 Persian-inflected English patterns on Lang::Fa
+        for (raw, expected) in [
+            ("startupih", "startupها"),
+            ("startupBih", "startup\u{200c}ها"),
+            ("mindsetd", "mindsetی"),
+            ("mindsetBd", "mindset\u{200c}ی"),
+            ("toollhk", "toolمان"),
+            ("repeatablejv", "repeatableتر"),
+            ("thinjvdk", "thinترین"),
+            ("startupih?", "startupها؟"),
+            (")repeatablejv(", "(repeatableتر)"),
+        ] {
+            let d = det.detect_ascii(raw, Lang::Fa, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "FA {raw:?} should AutoFix: {d:?}");
+            assert_eq!(d.target, Some(Lang::Fa), "hybrid must keep Lang::Fa for Persian sentence");
+            assert_eq!(d.replacement.as_deref(), Some(expected));
+        }
+
+        // Unambiguous multi-letter suffixes & explicit ZWNJ variants also recover from Lang::En
+        for (raw, expected) in [
+            ("startupih", "startupها"),
+            ("startupBih", "startup\u{200c}ها"),
+            ("mindsetBd", "mindset\u{200c}ی"),
+            ("toollhk", "toolمان"),
+            ("repeatablejv", "repeatableتر"),
+            ("thinjvdk", "thinترین"),
+        ] {
+            let d = det.detect_ascii(raw, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_eq!(d.tier, ActionTier::AutoFix, "EN {raw:?} should AutoFix: {d:?}");
+            assert_eq!(d.target, Some(Lang::Fa));
+            assert_eq!(d.replacement.as_deref(), Some(expected));
+        }
+
+        // Zero-FP on Lang::En: daemons & abbreviations (`systemd`, `fullhd`) MUST NOT turn into `systemی`/`fullای`!
+        for safe_en in ["systemd", "fullhd", "myFunc", "fooBar"] {
+            let d = det.detect_ascii(safe_en, Lang::En, PersianLayoutKind::Standard, &ctx, &ex);
+            assert_ne!(d.tier, ActionTier::AutoFix, "EN {safe_en:?} must NOT AutoFix: {d:?}");
         }
     }
 }
