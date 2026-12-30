@@ -1,5 +1,6 @@
 pub mod profile;
 pub mod session;
+pub mod sim;
 pub mod tab_offer;
 pub mod undo_stack;
 pub mod word_buffer;
@@ -9,6 +10,7 @@ pub use session::{
     EngineAction, Phase1Engine, CORRECTION_GRACE_MS, PENDING_LAYOUT_GRACE_MS,
     SHORTCUT_SWITCH_WINDOW_MS,
 };
+pub use sim::{app_profile_from_name, simulate_typing, SimResult};
 pub use tab_offer::{TabOffer, TAB_OFFER_TTL_MS};
 pub use undo_stack::{UndoEntry, UndoStack, MAX_UNDO_TAIL_BYTES, UNDO_STACK_CAP};
 pub use word_buffer::{WordBuffer, WORD_BUFFER_CAP};

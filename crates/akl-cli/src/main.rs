@@ -6,6 +6,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand, ValueEnum};
 use core_types::{ActionTier, AppConfig, DecisionReason, KeyEvent, Lang, PersianLayoutKind};
 use detect::{build_fst_from_tsv, Detector, Lexicon, TechSupplement};
+use engine::{app_profile_from_name, simulate_typing};
 use guards::{ExceptionStore, GuardContext};
 use layout::keymaps::ascii_to_physical;
 use serde::Deserialize;
@@ -75,12 +76,14 @@ enum Command {
         #[arg(long)]
         tech_supplement: Option<PathBuf>,
     },
-    /// Evaluate golden cases and zero-false-positive corpus.
+    /// Evaluate golden cases, zero-false-positive corpus, and user-reported bug regressions.
     Eval {
         #[arg(long, default_value = "data/golden_cases.json")]
         golden: PathBuf,
         #[arg(long, default_value = "data/zero_fp_corpus.json")]
         zero_fp: PathBuf,
+        #[arg(long, default_value = "data/user_bug_regressions.json")]
+        regressions: PathBuf,
         #[arg(long, default_value = "data/en.fst")]
         en_fst: PathBuf,
         #[arg(long, default_value = "data/fa.fst")]
@@ -138,6 +141,24 @@ struct ZeroFpCase {
     from: String,
     layout: String,
     category: String,
+}
+
+#[derive(Deserialize)]
+struct UserRegressionFile {
+    cases: Vec<UserRegressionCase>,
+}
+
+#[derive(Deserialize)]
+struct UserRegressionCase {
+    id: String,
+    status: String,
+    app_profile: String,
+    title: String,
+    start_lang: String,
+    layout: String,
+    raw_keys: String,
+    expected_screen: String,
+    max_extra_keys: usize,
 }
 
 fn parse_lang(s: &str) -> Result<Lang, String> {
@@ -252,7 +273,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Eval { golden, zero_fp, en_fst, fa_fst, tech_supplement } => {
+        Command::Eval { golden, zero_fp, regressions, en_fst, fa_fst, tech_supplement } => {
             let det = load_detector(&en_fst, &fa_fst, tech_supplement.as_deref())?;
             let ex = ExceptionStore::new();
             let ctx = GuardContext::default();
@@ -261,6 +282,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .map_err(|e| e.to_string())?;
             let zf: ZeroFpFile = serde_json::from_str(&fs::read_to_string(&zero_fp).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
+            let rf: UserRegressionFile =
+                serde_json::from_str(&fs::read_to_string(&regressions).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
 
             let mut golden_fail = 0usize;
             for c in &gf.cases {
@@ -292,14 +316,55 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
 
+            let mut reg_fixed_total = 0usize;
+            let mut reg_planned_total = 0usize;
+            let mut reg_fail = 0usize;
+            let mut total_extra_keys = 0usize;
+            for c in &rf.cases {
+                let start_lang = parse_lang(&c.start_lang)?;
+                let fa_layout = parse_layout(&c.layout)?;
+                let app = app_profile_from_name(&c.app_profile)?;
+                match c.status.as_str() {
+                    "fixed" => {
+                        reg_fixed_total += 1;
+                        let res = simulate_typing(&c.raw_keys, start_lang, fa_layout, &app, &det, &ex);
+                        total_extra_keys += res.extra_keys_used;
+                        if res.span_underflow
+                            || res.screen != c.expected_screen
+                            || res.extra_keys_used > c.max_extra_keys
+                        {
+                            reg_fail += 1;
+                            eprintln!(
+                                "USER-REGRESSION FAIL [{}] {}: expected={:?} got={:?} extra_keys={} (max {}) underflow={}",
+                                c.id,
+                                c.title,
+                                c.expected_screen,
+                                res.screen,
+                                res.extra_keys_used,
+                                c.max_extra_keys,
+                                res.span_underflow
+                            );
+                        }
+                    }
+                    "planned_phase_2" => {
+                        reg_planned_total += 1;
+                    }
+                    other => return Err(format!("{}: unknown regression status: {other}", c.id)),
+                }
+            }
+
             println!(
-                "Golden: {}/{} passed | Zero-FP: {}/{} clean",
+                "Golden: {}/{} passed | Zero-FP: {}/{} clean | User-Regressions: {}/{} fixed ({} planned) | Extra-Keys: {}",
                 gf.cases.len() - golden_fail,
                 gf.cases.len(),
                 zf.cases.len() - fp_fail,
-                zf.cases.len()
+                zf.cases.len(),
+                reg_fixed_total - reg_fail,
+                reg_fixed_total,
+                reg_planned_total,
+                total_extra_keys
             );
-            Ok(if golden_fail == 0 && fp_fail == 0 {
+            Ok(if golden_fail == 0 && fp_fail == 0 && reg_fail == 0 {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -417,6 +482,7 @@ mod tests {
             cmd: Command::Eval {
                 golden: data_dir.join("golden_cases.json"),
                 zero_fp: data_dir.join("zero_fp_corpus.json"),
+                regressions: data_dir.join("user_bug_regressions.json"),
                 en_fst: data_dir.join("en.fst"),
                 fa_fst: data_dir.join("fa.fst"),
                 tech_supplement: Some(missing_supp),

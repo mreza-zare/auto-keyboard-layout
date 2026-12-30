@@ -10,3 +10,7 @@ layout = { path = "../layout" }
 guards = { path = "../guards" }
 detect = { path = "../detect" }
 zeroize.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

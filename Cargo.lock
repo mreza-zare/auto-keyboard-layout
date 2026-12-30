@@ -9,6 +9,7 @@ dependencies = [
  "clap",
  "core-types",
  "detect",
+ "engine",
  "guards",
  "layout",
  "serde",
@@ -171,6 +172,8 @@ dependencies = [
  "detect",
  "guards",
  "layout",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
