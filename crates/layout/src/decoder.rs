@@ -1,6 +1,8 @@
 use core_types::{AppConfig, DecodedPair, KeyCode, KeyEvent, Lang, PersianLayoutKind};
 
-use crate::keymaps::{ascii_to_physical, lookup_en_char, lookup_fa_str};
+use crate::keymaps::{
+    ascii_to_physical, key_index, lookup_en_char_by_idx, lookup_fa_str, lookup_fa_str_by_idx,
+};
 use crate::normalize::normalize_fa;
 
 #[inline]
@@ -42,13 +44,19 @@ pub fn decode_events(
                 } else {
                     ev.shift
                 };
-                en.push(lookup_en_char(base, en_shift));
-
-                if !cfg.convert_digits && base.is_ascii_digit() && !ev.shift {
-                    fa.push(base);
-                } else if let Some(mapped) = lookup_fa_str(base, ev.shift, fa_layout) {
-                    fa.push_str(mapped);
+                if let Some(idx) = key_index(base) {
+                    en.push(lookup_en_char_by_idx(idx, en_shift));
+                    if !cfg.convert_digits && base.is_ascii_digit() && !ev.shift {
+                        fa.push(base);
+                    } else {
+                        fa.push_str(lookup_fa_str_by_idx(idx, ev.shift, fa_layout));
+                    }
                 } else {
+                    en.push(if en_shift {
+                        base.to_ascii_uppercase()
+                    } else {
+                        base
+                    });
                     fa.push(base);
                 }
                 shift_flags.push(ev.shift);

@@ -48,11 +48,45 @@ pub const FA_LEGACY_SHIFTED: [&str; 47] = [
     "ة", "ي", "ژ", "ؤ", "إ", "أ", "ء", ">", "<", "؟",
 ];
 
-pub fn key_index(c: char) -> Option<usize> {
-    US_UNSHIFTED.iter().position(|&u| u == c)
+const UNMAPPED_KEY_IDX: u8 = u8::MAX;
+
+const fn build_unshifted_idx_table() -> [u8; 128] {
+    let mut table = [UNMAPPED_KEY_IDX; 128];
+    let mut i = 0;
+    while i < US_UNSHIFTED.len() {
+        table[US_UNSHIFTED[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
 }
 
-/// Convert any printable US-QWERTY ASCII char into its base physical key + Shift flag.
+const fn build_shifted_idx_table() -> [u8; 128] {
+    let mut table = [UNMAPPED_KEY_IDX; 128];
+    let mut i = 0;
+    while i < US_SHIFTED.len() {
+        table[US_SHIFTED[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+}
+
+static US_UNSHIFTED_IDX: [u8; 128] = build_unshifted_idx_table();
+static US_SHIFTED_IDX: [u8; 128] = build_shifted_idx_table();
+
+#[inline]
+pub fn key_index(c: char) -> Option<usize> {
+    let code = c as u32;
+    if code < 128 {
+        let idx = US_UNSHIFTED_IDX[code as usize];
+        if idx != UNMAPPED_KEY_IDX {
+            return Some(idx as usize);
+        }
+    }
+    None
+}
+
+/// Convert any printable US-QWERTY ASCII char into its base physical key + Shift flag in O(1).
+#[inline]
 pub fn ascii_to_physical(c: char) -> (KeyCode, bool) {
     if c == ' ' {
         return (KeyCode::Space, false);
@@ -63,19 +97,40 @@ pub fn ascii_to_physical(c: char) -> (KeyCode, bool) {
     if c == '\n' || c == '\r' {
         return (KeyCode::Enter, false);
     }
-    if let Some(pos) = US_SHIFTED.iter().position(|&s| s == c) {
-        return (KeyCode::Char(US_UNSHIFTED[pos]), true);
+    let code = c as u32;
+    if code < 128 {
+        let idx = US_SHIFTED_IDX[code as usize];
+        if idx != UNMAPPED_KEY_IDX {
+            return (KeyCode::Char(US_UNSHIFTED[idx as usize]), true);
+        }
     }
     (KeyCode::Char(c), false)
 }
 
+#[inline]
+pub fn lookup_en_char_by_idx(idx: usize, effective_upper: bool) -> char {
+    if effective_upper {
+        US_SHIFTED[idx]
+    } else {
+        US_UNSHIFTED[idx]
+    }
+}
+
+#[inline]
+pub fn lookup_fa_str_by_idx(idx: usize, shift: bool, layout: PersianLayoutKind) -> &'static str {
+    let table = match (layout, shift) {
+        (PersianLayoutKind::Standard, false) => &FA_STANDARD_UNSHIFTED,
+        (PersianLayoutKind::Standard, true) => &FA_STANDARD_SHIFTED,
+        (PersianLayoutKind::Legacy, false) => &FA_LEGACY_UNSHIFTED,
+        (PersianLayoutKind::Legacy, true) => &FA_LEGACY_SHIFTED,
+    };
+    table[idx]
+}
+
+#[inline]
 pub fn lookup_en_char(base: char, effective_upper: bool) -> char {
     if let Some(idx) = key_index(base) {
-        if effective_upper {
-            US_SHIFTED[idx]
-        } else {
-            US_UNSHIFTED[idx]
-        }
+        lookup_en_char_by_idx(idx, effective_upper)
     } else if effective_upper {
         base.to_ascii_uppercase()
     } else {
@@ -83,13 +138,8 @@ pub fn lookup_en_char(base: char, effective_upper: bool) -> char {
     }
 }
 
+#[inline]
 pub fn lookup_fa_str(base: char, shift: bool, layout: PersianLayoutKind) -> Option<&'static str> {
     let idx = key_index(base)?;
-    let table = match (layout, shift) {
-        (PersianLayoutKind::Standard, false) => &FA_STANDARD_UNSHIFTED,
-        (PersianLayoutKind::Standard, true) => &FA_STANDARD_SHIFTED,
-        (PersianLayoutKind::Legacy, false) => &FA_LEGACY_UNSHIFTED,
-        (PersianLayoutKind::Legacy, true) => &FA_LEGACY_SHIFTED,
-    };
-    Some(table[idx])
+    Some(lookup_fa_str_by_idx(idx, shift, layout))
 }

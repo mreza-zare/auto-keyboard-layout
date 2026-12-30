@@ -1,5 +1,6 @@
 use core_types::{
-    ActionTier, AppConfig, DecisionReason, DeleteSpan, KeyCode, KeyEvent, Lang, PersianLayoutKind,
+    ActionTier, AppConfig, DecisionReason, DecodedPair, DeleteSpan, KeyCode, KeyEvent, Lang,
+    PersianLayoutKind,
 };
 use detect::Detector;
 use guards::{ExceptionStore, GuardContext};
@@ -133,6 +134,39 @@ impl Phase1Engine {
         exceptions: &ExceptionStore,
         now_ms: u64,
     ) -> EngineAction {
+        self.on_key_event_with_decoded(
+            ev,
+            None,
+            source_lang,
+            source_hkl,
+            fa_hkl,
+            fa_layout,
+            app,
+            ctx,
+            detector,
+            exceptions,
+            now_ms,
+        )
+    }
+
+    /// Same as [`Self::on_key_event`], but reuses an optional caller-decoded `DecodedPair` for
+    /// the current word buffer on `Space` boundaries (eliminating redundant `decode_events` work
+    /// when `SeedTracker` already decoded the word).
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_key_event_with_decoded(
+        &mut self,
+        ev: KeyEvent,
+        predecoded_word: Option<&DecodedPair>,
+        source_lang: Lang,
+        source_hkl: isize,
+        fa_hkl: isize,
+        fa_layout: PersianLayoutKind,
+        app: &AppProfile,
+        ctx: &GuardContext,
+        detector: &Detector,
+        exceptions: &ExceptionStore,
+        now_ms: u64,
+    ) -> EngineAction {
         if self.paused {
             return EngineAction::PassThrough;
         }
@@ -245,19 +279,26 @@ impl Phase1Engine {
                 effective_ctx.manual_switch_protected = true;
             }
 
-            let decision = detector.detect_events(
+            let owned_decoded;
+            let decoded: &DecodedPair = match predecoded_word {
+                Some(d) => d,
+                None => {
+                    owned_decoded = decode_events(self.word_buffer.events(), fa_layout, &self.cfg);
+                    &owned_decoded
+                }
+            };
+            let decision = detector.detect_events_with_decoded(
                 self.word_buffer.events(),
+                decoded,
                 source_lang,
                 fa_layout,
                 &effective_ctx,
                 exceptions,
             );
-            let decoded = decode_events(self.word_buffer.events(), fa_layout, &self.cfg);
             let original_text = match source_lang {
                 Lang::En => decoded.en.clone(),
                 Lang::Fa => decoded.fa.clone(),
             };
-            drop(decoded);
 
             match (decision.tier, decision.target, decision.replacement) {
                 (ActionTier::AutoFix, Some(target_lang), Some(replacement))
@@ -371,8 +412,10 @@ impl Phase1Engine {
                     if in_manual_switch || self.current_word_manual_protected {
                         effective_ctx.manual_switch_protected = true;
                     }
-                    let decision = detector.detect_events(
+                    let decoded = decode_events(self.word_buffer.events(), fa_layout, &self.cfg);
+                    let decision = detector.detect_events_with_decoded(
                         self.word_buffer.events(),
+                        &decoded,
                         source_lang,
                         fa_layout,
                         &effective_ctx,
@@ -381,8 +424,6 @@ impl Phase1Engine {
                     if let (ActionTier::AutoFix, Some(target_lang), Some(replacement)) =
                         (decision.tier, decision.target, decision.replacement)
                     {
-                        let decoded =
-                            decode_events(self.word_buffer.events(), fa_layout, &self.cfg);
                         let original_text = match source_lang {
                             Lang::En => decoded.en.clone(),
                             Lang::Fa => decoded.fa.clone(),

@@ -506,10 +506,14 @@ pub(crate) fn send_input_items(items: &[InputItem]) -> Result<(), InjectError> {
     Ok(())
 }
 
-pub(crate) fn sleep_ms_high_res(ms: u64) {
-    if ms == 0 {
-        return;
-    }
+thread_local! {
+    /// Reusable per-thread high-resolution waitable timer so paced injections (Win11 Notepad,
+    /// Google Docs, Chromium) never churn Win32 kernel objects via `CreateWaitableTimerExW`/`CloseHandle`.
+    static REUSABLE_WAITABLE_TIMER: core::cell::RefCell<Option<OwnedHandle>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+fn create_high_res_timer() -> Option<OwnedHandle> {
     // SAFETY: Prefer high-resolution waitable timer (Win10 1803+) and fall back to standard
     // waitable timer on older Win10 1607+ builds.
     let timer = unsafe {
@@ -521,23 +525,39 @@ pub(crate) fn sleep_ms_high_res(ms: u64) {
         )
         .or_else(|_| CreateWaitableTimerW(None, false, None))
     };
-    let Ok(handle) = timer else {
-        std::thread::sleep(Duration::from_millis(ms));
-        return;
-    };
-    let _timer_guard = OwnedHandle(handle);
+    timer.ok().map(OwnedHandle)
+}
 
-    let due_time: i64 = -(ms.min(60_000) as i64 * 10_000);
-    // SAFETY: `due_time` is a valid stack slot expressing relative 100 ns intervals.
-    let armed = unsafe { SetWaitableTimer(handle, &due_time, 0, None, None, false) };
-    if armed.is_err() {
-        std::thread::sleep(Duration::from_millis(ms));
+pub(crate) fn sleep_ms_high_res(ms: u64) {
+    if ms == 0 {
         return;
     }
+    let due_time: i64 = -(ms.min(60_000) as i64 * 10_000);
     let timeout_ms = ms.saturating_add(50).min(500) as u32;
-    // SAFETY: `handle` is an owned waitable timer handle alive for the entire wait.
-    unsafe {
-        let _ = WaitForSingleObject(handle, timeout_ms);
+
+    let waited = REUSABLE_WAITABLE_TIMER
+        .try_with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = create_high_res_timer();
+            }
+            let Some(ref owned) = *slot else {
+                return false;
+            };
+            // SAFETY: `due_time` is a valid stack slot expressing relative 100 ns intervals, and
+            // `owned.0` stays alive across `SetWaitableTimer` + `WaitForSingleObject`.
+            if unsafe { SetWaitableTimer(owned.0, &due_time, 0, None, None, false) }.is_err() {
+                return false;
+            }
+            unsafe {
+                let _ = WaitForSingleObject(owned.0, timeout_ms);
+            }
+            true
+        })
+        .unwrap_or(false);
+
+    if !waited {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 }
 

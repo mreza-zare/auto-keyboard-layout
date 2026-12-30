@@ -8,8 +8,8 @@ use engine::{AppKind, AppProfile, EngineAction, Phase1Engine};
 use guards::{ExceptionStore, GuardContext, SeedTracker};
 use layout::decode_events;
 use platform_win::{
-    active_lang_and_fa_layout, convert_selection_via_clipboard, detect_installed_persian_layouts,
-    inject_replacement, probe_caret, try_virtual_lock_fixed,
+    active_lang_and_fa_layout, active_lang_hkl_and_fa_layout, convert_selection_via_clipboard,
+    detect_installed_persian_layouts, inject_replacement, probe_caret, try_virtual_lock_fixed,
     virtual_unlock_fixed, ClipboardInjectCtx, FocusSafetyState, HookControlEvent, HookHandle,
     HotkeyKind, InstalledPersianLayout, KeyGate, OsKeymapCache, PasswordFlag, RawHookEvent,
     RecentExeRing, UiaWorkerHandle, WinEventGuard, WindowSnapshot,
@@ -22,8 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use zeroize::Zeroize;
 
 pub const WM_APP_UI_CMD: u32 = WM_APP + 20;
@@ -391,33 +390,19 @@ fn load_exceptions(path: &Path) -> ExceptionStore {
     ExceptionStore::load_from_path(path).unwrap_or_else(|_| ExceptionStore::new())
 }
 
-fn query_hwnd_hkl(hwnd: isize) -> isize {
-    if hwnd == 0 {
-        return 0;
-    }
-    // SAFETY: `GetWindowThreadProcessId` validates `hwnd`.
-    let tid = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut c_void), None) };
-    // SAFETY: `GetKeyboardLayout` accepts 0 or a valid thread ID.
-    unsafe { GetKeyboardLayout(tid) }.0 as isize
-}
-
 fn resolve_preferred_en_hkl(last_en_hkl: isize) -> isize {
     if last_en_hkl != 0 && ((last_en_hkl as u32) & 0xFFFF) != 0x0429 {
         return last_en_hkl;
     }
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
-    // SAFETY: Passing `None` queries the active keyboard layout count.
-    let count = unsafe { GetKeyboardLayoutList(None) };
-    if count <= 0 {
-        return 0;
-    }
-    let mut buf = vec![HKL::default(); count as usize];
-    // SAFETY: `buf` is valid writable memory for `count` handles.
-    let written = unsafe { GetKeyboardLayoutList(Some(&mut buf)) };
+    // Stack buffer avoids heap allocation and a second syscall for systems with <= 16 layouts.
+    let mut stack_buf = [HKL::default(); 16];
+    // SAFETY: `stack_buf` is valid writable memory for 16 `HKL` handles.
+    let written = unsafe { GetKeyboardLayoutList(Some(&mut stack_buf)) };
     if written <= 0 {
         return 0;
     }
-    let slice = &buf[..(written as usize).min(buf.len())];
+    let slice = &stack_buf[..(written as usize).min(stack_buf.len())];
     if let Some(us) = slice
         .iter()
         .find(|h| ((h.0 as isize as u32) & 0xFFFF) == 0x0409)
@@ -674,7 +659,14 @@ fn run_worker_loop(
     let mut current_fullscreen = false;
     let mut last_fa_hkl: isize = 0;
     let mut last_en_hkl: isize = 0;
+    let mut tab_popup_visible = false;
     let mut pwhint_tracker = PwHintTracker::default();
+    let hide_tab_popup = |visible: &mut bool, notifier: &SharedUiNotifier| {
+        if *visible {
+            *visible = false;
+            notifier.send(UiCommand::HideTabPopup);
+        }
+    };
     let mut saved_manual_word = SavedManualWord {
         text: String::new(),
         lang: Lang::En,
@@ -785,7 +777,7 @@ fn run_worker_loop(
                             current_profile.allow_tab_popup && !current_fullscreen && !paused,
                         );
                         saved_manual_word.clear();
-                        notifier.send(UiCommand::HideTabPopup);
+                        hide_tab_popup(&mut tab_popup_visible, &notifier);
                         notifier.send(UiCommand::HidePwHint);
                         pwhint_tracker.reset();
                         notifier.send(UiCommand::SetPaused(paused));
@@ -803,7 +795,7 @@ fn run_worker_loop(
                     seed_tracker.on_sentence_or_focus_reset();
                     gate.clear_tab_offer();
                     saved_manual_word.clear();
-                    notifier.send(UiCommand::HideTabPopup);
+                    hide_tab_popup(&mut tab_popup_visible, &notifier);
                     notifier.send(UiCommand::HidePwHint);
                     pwhint_tracker.reset();
                 }
@@ -840,7 +832,7 @@ fn run_worker_loop(
                         seed_tracker.on_sentence_or_focus_reset();
                         gate.clear_tab_offer();
                         saved_manual_word.clear();
-                        notifier.send(UiCommand::HideTabPopup);
+                        hide_tab_popup(&mut tab_popup_visible, &notifier);
                         notifier.send(UiCommand::HidePwHint);
                         pwhint_tracker.reset();
                     }
@@ -871,7 +863,7 @@ fn run_worker_loop(
                         }
                         engine.on_manual_switch(timestamp_ms);
                         gate.clear_tab_offer();
-                        notifier.send(UiCommand::HideTabPopup);
+                        hide_tab_popup(&mut tab_popup_visible, &notifier);
                         if safety.flag() == PasswordFlag::Password {
                             refresh_pwhint(
                                 PasswordFlag::Password,
@@ -891,7 +883,7 @@ fn run_worker_loop(
                         typed_seq,
                     } => {
                         gate.clear_tab_offer();
-                        notifier.send(UiCommand::HideTabPopup);
+                        hide_tab_popup(&mut tab_popup_visible, &notifier);
                         if safety.is_protected() || safety.is_terminal_element() || current_fullscreen {
                             continue;
                         }
@@ -940,14 +932,14 @@ fn run_worker_loop(
                                     current_profile.allow_tab_popup && !current_fullscreen && !paused,
                                 );
                                 saved_manual_word.clear();
-                                notifier.send(UiCommand::HideTabPopup);
+                                hide_tab_popup(&mut tab_popup_visible, &notifier);
                                 notifier.send(UiCommand::HidePwHint);
                                 pwhint_tracker.reset();
                                 notifier.send(UiCommand::SetPaused(paused));
                             }
                             HotkeyKind::Undo => {
                                 gate.clear_tab_offer();
-                                notifier.send(UiCommand::HideTabPopup);
+                                hide_tab_popup(&mut tab_popup_visible, &notifier);
                                 if safety.is_protected() || current_profile.kind == AppKind::Excluded {
                                     continue;
                                 }
@@ -978,7 +970,7 @@ fn run_worker_loop(
                             }
                             HotkeyKind::ManualConvert => {
                                 gate.clear_tab_offer();
-                                notifier.send(UiCommand::HideTabPopup);
+                                hide_tab_popup(&mut tab_popup_visible, &notifier);
                                 if engine.is_paused()
                                     || safety.is_protected()
                                     || current_profile.kind == AppKind::Excluded
@@ -1076,7 +1068,7 @@ fn run_worker_loop(
                     engine.on_focus_or_click_or_selection();
                     gate.clear_tab_offer();
                     saved_manual_word.clear();
-                    notifier.send(UiCommand::HideTabPopup);
+                    hide_tab_popup(&mut tab_popup_visible, &notifier);
                     if engine.is_paused() {
                         continue;
                     }
@@ -1117,9 +1109,10 @@ fn run_worker_loop(
                     engine.on_focus_or_click_or_selection();
                     gate.clear_tab_offer();
                     saved_manual_word.clear();
-                    notifier.send(UiCommand::HideTabPopup);
-                    notifier.send(UiCommand::HidePwHint);
-                    pwhint_tracker.record_hidden(flag);
+                    hide_tab_popup(&mut tab_popup_visible, &notifier);
+                    if pwhint_tracker.hide_if_inactive(flag) {
+                        notifier.send(UiCommand::HidePwHint);
+                    }
                     continue;
                 }
                 if pwhint_tracker.hide_if_leaving_password(flag) {
@@ -1131,18 +1124,17 @@ fn run_worker_loop(
 
                 let (hwnd_focus, hwnd_fg) = platform_win::resolve_target_hwnd();
                 let target_hwnd = if hwnd_focus != 0 { hwnd_focus } else { hwnd_fg };
-                // Contract 7: guard hwnd == 0 before calling active_lang_and_fa_layout.
-                let (source_lang, detected_fa) = if target_hwnd != 0 {
-                    active_lang_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
+                // Single Win32 HKL lookup per keystroke (replaces 3 duplicate GetWindowThreadProcessId + GetKeyboardLayout pairs).
+                let (source_lang, source_hkl, detected_fa) = if target_hwnd != 0 {
+                    active_lang_hkl_and_fa_layout(target_hwnd, &installed_fa, last_fa_hkl)
                 } else {
-                    (Lang::En, None)
+                    (Lang::En, 0, None)
                 };
-                if target_hwnd != 0 {
-                    let hkl_now = query_hwnd_hkl(target_hwnd);
-                    if ((hkl_now as u32) & 0xFFFF) == 0x0429 {
-                        last_fa_hkl = hkl_now;
-                    } else if hkl_now != 0 {
-                        last_en_hkl = hkl_now;
+                if source_hkl != 0 {
+                    if ((source_hkl as u32) & 0xFFFF) == 0x0429 {
+                        last_fa_hkl = source_hkl;
+                    } else {
+                        last_en_hkl = source_hkl;
                     }
                 }
                 let (fa_kind, fa_hkl) =
@@ -1168,22 +1160,20 @@ fn run_worker_loop(
                 // Clear any stale pre-ManualSwitch word once typing resumes.
                 saved_manual_word.clear();
 
-                // Feed SeedTracker on Space word boundary without retaining any user words.
+                // Feed SeedTracker on Space word boundary and reuse the exact `DecodedPair`
+                // inside `Phase1Engine` so a word is decoded ONCE instead of 3 times.
                 let is_space = matches!(key_ev.code, core_types::KeyCode::Space);
                 let mut seed_active = false;
+                let mut predecoded = None;
                 if is_space && !engine.word_buffer().is_empty() && !engine.word_buffer().poisoned {
                     let decoded = decode_events(engine.word_buffer().events(), fa_kind, &app_cfg);
                     let status = seed_tracker.observe(&decoded, raw_ev.timestamp_ms);
                     seed_active = status.active_word_run;
+                    predecoded = Some(decoded);
                 } else if matches!(key_ev.code, core_types::KeyCode::Enter) {
                     seed_tracker.on_sentence_or_focus_reset();
                 }
 
-                let source_hkl = if target_hwnd != 0 {
-                    query_hwnd_hkl(target_hwnd)
-                } else {
-                    0
-                };
                 let ctx = GuardContext {
                     is_password_field: false,
                     is_password_manager: current_profile.kind == AppKind::Excluded,
@@ -1194,8 +1184,9 @@ fn run_worker_loop(
                 };
                 let expected_seq = raw_ev.typed_seq;
 
-                let action = engine.on_key_event(
+                let action = engine.on_key_event_with_decoded(
                     key_ev,
+                    predecoded.as_ref(),
                     source_lang,
                     source_hkl,
                     fa_hkl,
@@ -1211,7 +1202,7 @@ fn run_worker_loop(
                     EngineAction::PassThrough => {}
                     EngineAction::ClearState | EngineAction::DismissTabPopup => {
                         gate.clear_tab_offer();
-                        notifier.send(UiCommand::HideTabPopup);
+                        hide_tab_popup(&mut tab_popup_visible, &notifier);
                     }
                     EngineAction::AutoReplace {
                         span,
@@ -1221,7 +1212,7 @@ fn run_worker_loop(
                         trailing_space,
                     } => {
                         gate.clear_tab_offer();
-                        notifier.send(UiCommand::HideTabPopup);
+                        hide_tab_popup(&mut tab_popup_visible, &notifier);
                         let _ = do_inject(
                             hwnd_focus,
                             hwnd_fg,
@@ -1252,6 +1243,7 @@ fn run_worker_loop(
                         if let Some((anchor, dpi)) =
                             apply_tab_popup_offer(&gate, expires, anchor_and_dpi)
                         {
+                            tab_popup_visible = true;
                             notifier.send(UiCommand::ShowTabPopup {
                                 text: offer.replacement.clone(),
                                 lang: offer.target_lang,
@@ -1260,7 +1252,7 @@ fn run_worker_loop(
                                 ttl_ms: offer.ttl_ms,
                             });
                         } else {
-                            notifier.send(UiCommand::HideTabPopup);
+                            hide_tab_popup(&mut tab_popup_visible, &notifier);
                         }
                     }
                     EngineAction::UndoReplace {

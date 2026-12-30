@@ -45,9 +45,9 @@ pub use keygate::{
     FOREIGN_BURST_WINDOW_MS, HOLD_REPLAY_MAX_MS,
 };
 pub use keymap_win::{
-    active_lang_and_fa_layout, dedup_target_hwnds, detect_installed_persian_layouts,
-    match_hkl_to_layout_id, request_hkl, resolve_target_hwnd, InstalledPersianLayout,
-    OsKeymapCache,
+    active_lang_and_fa_layout, active_lang_hkl_and_fa_layout, dedup_target_hwnds,
+    detect_installed_persian_layouts, match_hkl_to_layout_id, request_hkl, resolve_target_hwnd,
+    InstalledPersianLayout, OsKeymapCache,
 };
 pub use memory::{try_virtual_lock_fixed, virtual_unlock_fixed};
 pub use safety::{

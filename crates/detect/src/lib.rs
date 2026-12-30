@@ -11,12 +11,12 @@ use std::io;
 use std::path::Path;
 
 use core_types::{
-    ActionTier, AppConfig, Decision, DecisionReason, KeyCode, KeyEvent, Lang, PersianLayoutKind,
-    ShieldReason,
+    ActionTier, AppConfig, Decision, DecisionReason, DecodedPair, KeyCode, KeyEvent, Lang,
+    PersianLayoutKind, ShieldReason,
 };
 use fst::Map;
 use guards::{check_hard_guards, is_hard_secret_format, ExceptionStore, GuardContext};
-use layout::keymaps::ascii_to_physical;
+use layout::keymaps::{ascii_to_physical, lookup_fa_str};
 use layout::{decode_events, strip_zwnj};
 use zeroize::Zeroize;
 
@@ -226,9 +226,25 @@ impl Lexicon {
             return Some(v);
         }
         if norm_word.contains('\u{200c}') {
-            let stripped = strip_zwnj(norm_word);
-            if let Some(v) = self.lookup_fa_exact(&stripped) {
-                return Some(v);
+            if norm_word.len() <= 96 {
+                let mut buf = [0u8; 96];
+                let mut len = 0usize;
+                for c in norm_word.chars() {
+                    if c != '\u{200c}' {
+                        let encoded = c.encode_utf8(&mut buf[len..]);
+                        len += encoded.len();
+                    }
+                }
+                if let Ok(stripped) = std::str::from_utf8(&buf[..len]) {
+                    if let Some(v) = self.lookup_fa_exact(stripped) {
+                        return Some(v);
+                    }
+                }
+            } else {
+                let stripped = strip_zwnj(norm_word);
+                if let Some(v) = self.lookup_fa_exact(&stripped) {
+                    return Some(v);
+                }
             }
             if let Some(v) = self.lookup_fa_zwnj_compound(norm_word) {
                 return Some(v);
@@ -264,7 +280,15 @@ impl Lexicon {
         (parts >= 2 && has_real_stem).then_some(min_zipf)
     }
 
+    #[inline]
     fn lookup_fa_suffixed(&self, norm_word: &str) -> Option<u16> {
+        // Fast last-char reject: all 12 suffixes end in one of {'ی', 'ن', 'ش', 'م', 'ت', 'ا'}.
+        if !matches!(
+            norm_word.chars().next_back(),
+            Some('ی' | 'ن' | 'ش' | 'م' | 'ت' | 'ا')
+        ) {
+            return None;
+        }
         const SUFFIXES: [&str; 12] = [
             "هایی", "هاتون", "هاشون", "هامون", "های", "هاش", "هام", "هات", "ها", "تون", "شون",
             "مون",
@@ -336,7 +360,21 @@ impl Detector {
         exceptions: &ExceptionStore,
     ) -> Decision {
         let decoded = decode_events(events, fa_layout, &self.cfg);
-        let full = self.decide_decoded(&decoded, source_lang, ctx, exceptions);
+        self.detect_events_with_decoded(events, &decoded, source_lang, fa_layout, ctx, exceptions)
+    }
+
+    /// Runs the full detection pipeline reusing an already-decoded `DecodedPair` for `events`
+    /// so callers (such as `Phase1Engine` / `app-tray`) never decode the same word multiple times.
+    pub fn detect_events_with_decoded(
+        &self,
+        events: &[KeyEvent],
+        decoded: &DecodedPair,
+        source_lang: Lang,
+        fa_layout: PersianLayoutKind,
+        ctx: &GuardContext,
+        exceptions: &ExceptionStore,
+    ) -> Decision {
+        let full = self.decide_decoded(decoded, source_lang, ctx, exceptions);
         let allow_wrapped_retry = full.reason == DecisionReason::NoLexiconMatch
             || (full.reason == DecisionReason::Guard(ShieldReason::HighEntropy)
                 && !is_hard_secret_format(&decoded.en))
@@ -365,9 +403,14 @@ impl Detector {
                 && full.reason == DecisionReason::Guard(ShieldReason::HighEntropy)
                 && !is_hard_secret_format(&decoded.en));
         if allow_hybrid {
-            if let Some(hybrid) =
-                self.try_detect_en_fa_hybrid(events, source_lang, fa_layout, ctx, exceptions)
-            {
+            if let Some(hybrid) = self.try_detect_en_fa_hybrid(
+                events,
+                decoded,
+                source_lang,
+                fa_layout,
+                ctx,
+                exceptions,
+            ) {
                 return hybrid;
             }
         }
@@ -375,7 +418,8 @@ impl Detector {
     }
 
     /// Detects bilingual Persian-inflected English words (`startupها`, `mindsetی`, `toolمان`,
-    /// `repeatableتر`, `thinترین`, and ZWNJ variants like `startup‌ها` / `mindset‌ی`).
+    /// `repeatableتر`, `thinترین`, and ZWNJ variants like `startup‌ها` / `mindset‌ی`) in O(1)
+    /// time with zero heap allocations on misses.
     ///
     /// Safety rules:
     /// - Runs ONLY after full-token lookup and hard-secret/format guards.
@@ -388,6 +432,7 @@ impl Detector {
     fn try_detect_en_fa_hybrid(
         &self,
         events: &[KeyEvent],
+        full_dec: &DecodedPair,
         source_lang: Lang,
         fa_layout: PersianLayoutKind,
         ctx: &GuardContext,
@@ -401,19 +446,42 @@ impl Detector {
         {
             return None;
         }
-        let full_dec = decode_events(events, fa_layout, &self.cfg);
         if exceptions.contains_normalized(&full_dec.en)
             || exceptions.contains_normalized(&full_dec.fa_normalized)
             || is_hard_secret_format(&full_dec.en)
-            || guards::classify_format_shield(&full_dec, source_lang).is_some()
+            || guards::classify_format_shield(full_dec, source_lang).is_some()
         {
             return None;
         }
 
-        // Longest English stem first (`startup` before `start`).
-        for split in (3..events.len()).rev() {
-            let left_dec = decode_events(&events[..split], fa_layout, &self.cfg);
-            let stem_en = left_dec.en.as_str();
+        // Max Persian suffix is 5 keys (`هامون`/`هاتون`/`هاشون`) + 1 optional ZWNJ key = 6 keys.
+        // Check suffix first (zero heap alloc, stack buffer) before any FST lookup!
+        let min_split = events.len().saturating_sub(6).max(3);
+        let one_to_one_ascii = full_dec.en.is_ascii() && full_dec.en.len() == events.len();
+        let mut suf_buf = [0u8; 32];
+
+        for split in (min_split..events.len()).rev() {
+            let Some((has_zwnj, suf_len)) =
+                decode_fa_suffix_stack(&events[split..], fa_layout, &mut suf_buf)
+            else {
+                continue;
+            };
+            let Ok(fa_suf) = std::str::from_utf8(&suf_buf[..suf_len]) else {
+                continue;
+            };
+            let allowed = is_unambiguous_hybrid_fa_suffix(fa_suf)
+                || ((source_lang == Lang::Fa || has_zwnj) && is_fa_only_hybrid_suffix(fa_suf));
+            if !allowed {
+                continue;
+            }
+
+            let left_owned;
+            let stem_en: &str = if one_to_one_ascii {
+                &full_dec.en[..split]
+            } else {
+                left_owned = decode_events(&events[..split], fa_layout, &self.cfg);
+                left_owned.en.as_str()
+            };
             if stem_en.len() < 3
                 || !is_valid_hybrid_en_stem(stem_en)
                 || exceptions.contains_normalized(stem_en)
@@ -424,18 +492,6 @@ impl Detector {
                 continue;
             };
             if en_z < 2200 {
-                continue;
-            }
-
-            let right_dec = decode_events(&events[split..], fa_layout, &self.cfg);
-            let has_zwnj = right_dec.fa.starts_with('\u{200c}');
-            let fa_suf = right_dec.fa_normalized.as_str();
-            if fa_suf.is_empty() {
-                continue;
-            }
-            let allowed = is_unambiguous_hybrid_fa_suffix(fa_suf)
-                || ((source_lang == Lang::Fa || has_zwnj) && is_fa_only_hybrid_suffix(fa_suf));
-            if !allowed {
                 continue;
             }
 
@@ -619,9 +675,14 @@ impl Detector {
             return Some(core_dec);
         }
         if !matches!(core_dec.tier, ActionTier::AutoFix | ActionTier::OfferTab) {
-            if let Some(hybrid) =
-                self.try_detect_en_fa_hybrid(core_events, source_lang, fa_layout, ctx, exceptions)
-            {
+            if let Some(hybrid) = self.try_detect_en_fa_hybrid(
+                core_events,
+                &core_decoded,
+                source_lang,
+                fa_layout,
+                ctx,
+                exceptions,
+            ) {
                 core_dec = hybrid;
             } else {
                 return None;
@@ -888,6 +949,55 @@ fn is_valid_hybrid_en_stem(stem: &str) -> bool {
         return false;
     }
     bytes.iter().all(|&b| b.is_ascii_alphabetic() || b == b'-')
+}
+
+/// Zero-allocation Persian suffix decoder into a 32-byte stack buffer for `try_detect_en_fa_hybrid`.
+/// Handles optional leading ZWNJ (`ev.is_zwnj`, Standard `Shift+B`/`Shift+Space`, Legacy `Ctrl+Shift+2`).
+#[inline]
+fn decode_fa_suffix_stack(
+    events: &[KeyEvent],
+    fa_layout: PersianLayoutKind,
+    buf: &mut [u8; 32],
+) -> Option<(bool, usize)> {
+    if events.is_empty() || events.len() > 6 {
+        return None;
+    }
+    let first = &events[0];
+    let is_first_zwnj = first.is_zwnj
+        || (fa_layout == PersianLayoutKind::Standard
+            && ((first.shift && matches!(first.code, KeyCode::Char('b') | KeyCode::Space))
+                && !first.ctrl
+                && !first.alt))
+        || (fa_layout == PersianLayoutKind::Legacy
+            && first.ctrl
+            && first.shift
+            && !first.alt
+            && matches!(first.code, KeyCode::Char('2')));
+    let (has_zwnj, rest) = if is_first_zwnj {
+        (true, &events[1..])
+    } else {
+        (false, events)
+    };
+    if rest.is_empty() || rest.len() > 5 {
+        return None;
+    }
+    let mut len = 0usize;
+    for ev in rest {
+        if ev.ctrl || ev.alt || ev.alt_gr || ev.is_zwnj || ev.shift {
+            return None;
+        }
+        let KeyCode::Char(base) = ev.code else {
+            return None;
+        };
+        let mapped = lookup_fa_str(base, false, fa_layout)?;
+        let bytes = mapped.as_bytes();
+        if len + bytes.len() > buf.len() {
+            return None;
+        }
+        buf[len..len + bytes.len()].copy_from_slice(bytes);
+        len += bytes.len();
+    }
+    Some((has_zwnj, len))
 }
 
 /// Multi-letter Persian suffixes that never collide with valid English word endings.

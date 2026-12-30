@@ -391,13 +391,13 @@ pub fn select_active_lang_and_fa_layout(
     (Lang::En, target)
 }
 
-/// Queries the active keyboard layout for `hwnd`'s thread and resolves both `Lang` and the
-/// preferred Persian layout (preserving `last_fa_hkl` across EN switches).
-pub fn active_lang_and_fa_layout(
+/// Queries the active keyboard layout for `hwnd`'s thread once and returns
+/// `(Lang, active_hkl, preferred_fa_layout)`.
+pub fn active_lang_hkl_and_fa_layout(
     hwnd: isize,
     installed: &[InstalledPersianLayout],
     last_fa_hkl: isize,
-) -> (Lang, Option<InstalledPersianLayout>) {
+) -> (Lang, isize, Option<InstalledPersianLayout>) {
     let tid = if hwnd != 0 {
         // SAFETY: `GetWindowThreadProcessId` validates `hwnd`.
         unsafe { GetWindowThreadProcessId(hwnd_from_isize(hwnd), None) }
@@ -406,7 +406,19 @@ pub fn active_lang_and_fa_layout(
     };
     // SAFETY: `GetKeyboardLayout(tid)` accepts 0 (current thread) or a valid thread ID.
     let active_hkl = unsafe { GetKeyboardLayout(tid) }.0 as isize;
-    select_active_lang_and_fa_layout(active_hkl, installed, last_fa_hkl)
+    let (lang, layout) = select_active_lang_and_fa_layout(active_hkl, installed, last_fa_hkl);
+    (lang, active_hkl, layout)
+}
+
+/// Queries the active keyboard layout for `hwnd`'s thread and resolves both `Lang` and the
+/// preferred Persian layout (preserving `last_fa_hkl` across EN switches).
+pub fn active_lang_and_fa_layout(
+    hwnd: isize,
+    installed: &[InstalledPersianLayout],
+    last_fa_hkl: isize,
+) -> (Lang, Option<InstalledPersianLayout>) {
+    let (lang, _, layout) = active_lang_hkl_and_fa_layout(hwnd, installed, last_fa_hkl);
+    (lang, layout)
 }
 
 /// Deduplicates `[hwnd_focus, hwnd_fg, hwnd_root]` while preserving order and removing zeros.
