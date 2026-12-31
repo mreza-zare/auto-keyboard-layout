@@ -1,141 +1,141 @@
 # Operations & Live QA Guide (`akl-tray.exe`)
 
-- **Status:** `current` (فاز ۱ پیاده‌سازی شده؛ تست زنده‌ی ۸ اپلیکیشن روی ویندوز در انتظار اجرای دستی)
-- **Audience:** کاربران، تست‌کنندگان QA و ایجنت‌های کدنویسی
-- **See also:** معماری در [architecture.md](architecture.md) · تصمیمات ماندگار در [decisions.md](decisions.md) · مجوز دیتای خارجی در [../data/LICENSE-DATA.md](../data/LICENSE-DATA.md)
+- **Status:** `current` (Phase 1 implemented; live 8-app Windows QA pending manual execution)
+- **Audience:** End users, QA testers, and coding agents
+- **See also:** Architecture in [architecture.md](architecture.md) · Durable decisions in [decisions.md](decisions.md) · External data license in [../data/LICENSE-DATA.md](../data/LICENSE-DATA.md)
 
 ---
 
-## ۱. نصب، اجرا و فایل‌های پیکربندی
+## 1. Installation, Runtime & Configuration Files
 
-- باینری فاز ۱: `target\release\akl-tray.exe` (ساخته‌شده با `windows_subsystem = "windows"` در بیلد Release، بدون پنجره‌ی کنسول).
-- **DPI Awareness:** در ابتدای `main()` پیش از ساخت هر پنجره، `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)` فعال می‌شود.
-- **تک‌نمونه‌ای (Single-Instance):** با `CreateMutexW("Local\\AutoKeyboardLayout_SingleInstance")` و بررسی `GetLastError() == ERROR_ALREADY_EXISTS` از اجرای هم‌زمان دو نمونه جلوگیری می‌شود.
-- **بازیابی آیکون tray:** پیام broadcast ویندوز `TaskbarCreated` (`RegisterWindowMessageW`) ثبت شده تا پس از ری‌استارت `explorer.exe` آیکون دوباره نمایش داده شود.
-- **خروج امن نشست:** پیام `WM_QUERYENDSESSION` مقدار `TRUE` برمی‌گرداند و `WM_ENDSESSION` خروج محدود و مرتب (`HookHandle` → `WinEventGuard` → `worker` با `VirtualUnlock` و `Zeroize` → `UiaWorkerHandle`) را انجام می‌دهد.
-- **حالت خواب بی‌صدا:** اگر هیچ لی‌آوت فارسی با `LANGID == 0x0429` روی سیستم نصب نباشد، برنامه بدون نصب hook به حالت خواب می‌رود و پیام راهنما را در tooltip آیکون tray نمایش می‌دهد.
+- Phase 1 binary: `target\release\akl-tray.exe` (built with `windows_subsystem = "windows"` in Release builds — no console window).
+- **DPI Awareness:** `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)` is enabled at startup in `main()` before creating any window.
+- **Single-Instance Guard:** Uses `CreateMutexW("Local\\AutoKeyboardLayout_SingleInstance")` and checks `GetLastError() == ERROR_ALREADY_EXISTS` to prevent two concurrent instances.
+- **Tray Icon Recovery:** Registers the Windows broadcast message `TaskbarCreated` (`RegisterWindowMessageW`) so the tray icon automatically reappears after `explorer.exe` restarts.
+- **Clean Session Shutdown:** `WM_QUERYENDSESSION` returns `TRUE`, and `WM_ENDSESSION` performs bounded, ordered teardown (`HookHandle` → `WinEventGuard` → worker thread with `VirtualUnlock` and `Zeroize` → `UiaWorkerHandle`).
+- **Silent Sleep Mode:** If no Persian keyboard layout with `LANGID == 0x0429` is installed on the system, the app stays dormant without installing hooks and displays brief setup guidance in the tray tooltip.
 
-### مسیرهای فایل
+### File Paths
 
-| مسیر | نقش | لایسنس |
+| Path | Role | License |
 | --- | --- | --- |
-| `<exe_dir>\data\en.fst`, `fa.fst` | واژه‌نامه‌های استخراج‌شده از `FrequencyWords` / OpenSubtitles | `CC BY-SA 4.0` (جدا از باینری؛ هرگز `include_bytes!`) |
-| `<exe_dir>\data\en_tech_supplement.tsv` | مکمل اصطلاحات فنی انگلیسی (مثل `api`, `github`, `cursor`, `typescript`, `pdf`) | `MIT OR Apache-2.0` |
-| `<exe_dir>\data\fa_modern_supplement.tsv` | مکمل واژگان مدرن، نوشتاری و محاوره‌ای فارسی (`5,425` واژه؛ شامل داده‌ی `MIT` از `Hazm`) | `MIT OR Apache-2.0` |
-| `<exe_dir>\data\bip39_en.txt` | لیست ۲۰۴۸ کلمه‌ای BIP-0039 برای `SeedTracker` | `MIT` (`bitcoin/bips`) |
-| `%APPDATA%\auto-keyboard-layout\config.json` | تنظیمات کاربر (`fa_layout_override`, `excluded_apps`, کلیدها) | داده‌ی محلی کاربر |
-| `%APPDATA%\auto-keyboard-layout\exceptions.json` | لیست متن‌باز استثناهای کاربر (در صورت نبودن، قبل از باز شدن به‌صورت `[]` ساخته می‌شود) | داده‌ی محلی کاربر |
+| `<exe_dir>\data\en.fst`, `fa.fst` | Frequency lexicons derived from `FrequencyWords` / OpenSubtitles | `CC BY-SA 4.0` (external to binary; never `include_bytes!`) |
+| `<exe_dir>\data\en_tech_supplement.tsv` | Technical English supplement (e.g., `api`, `github`, `cursor`, `typescript`, `pdf`) | `MIT OR Apache-2.0` |
+| `<exe_dir>\data\fa_modern_supplement.tsv` | Modern written and colloquial Persian supplement (`5,425` entries; includes `MIT` `Hazm` data) | `MIT OR Apache-2.0` |
+| `<exe_dir>\data\bip39_en.txt` | 2048-word BIP-0039 wordlist for `SeedTracker` | `MIT` (`bitcoin/bips`) |
+| `%APPDATA%\auto-keyboard-layout\config.json` | User settings (`fa_layout_override`, `excluded_apps`, hotkeys) | Local user data |
+| `%APPDATA%\auto-keyboard-layout\exceptions.json` | Plaintext user exception list (atomically initialized to `[]` before opening if missing) | Local user data |
 
-> **محدودیت امنیتی مسیر `data\`:** در بیلد `release` فقط `<exe_dir>\data\` خوانده می‌شود تا فایل‌های دست‌کاری‌شده در پوشه‌ی دانلود (`CWD`) بارگذاری نشوند. fallback به `.\data\` صرفاً در بیلد `debug` یا با فلگ صریح `--dev-data` فعال است.
+> **Security restriction on `data\` resolution:** Release builds read **only** `<exe_dir>\data\` so untrusted files in a downloads folder (`CWD`) are never loaded. Fallback to `.\data\` is enabled strictly in `debug` builds or when `--dev-data` is explicitly passed.
 
 ```powershell
-# ساخت باینری Release
+# Build Release binary
 cargo build --release -p app-tray
 
-# اجرا در کنار پوشه‌ی data/ (حالت استاندارد تولید)
+# Run alongside the data/ folder (standard production mode)
 .\target\release\akl-tray.exe
 
-# اجرا از ریشه‌ی مخزن با استفاده از ./data/
+# Run from the repository root using ./data/
 .\target\release\akl-tray.exe --dev-data
 
-# حالت تشخیصی موقت فقط-متادیتا (بدون ثبت کلید، کلمه، متن یا عنوان پنجره؛ خروجی در %TEMP%\akl-diag.log)
+# Opt-in metadata-only diagnostic mode (never logs keys, words, text, or window titles; writes to %TEMP%\akl-diag.log)
 .\target\release\akl-tray.exe --dev-data --diag
 ```
 
 ---
 
-## ۲. میانبرها و منوی tray
+## 2. Default Shortcuts & Tray Menu
 
-| میانبر / گزینه | عملکرد |
+| Shortcut / Menu Item | Action |
 | --- | --- |
-| `Shift+Backspace` | Undo پشته‌ای تا ۸ اصلاح اخیر (`original_hkl` هر ورودی حفظ می‌شود) |
-| `Ctrl+Shift+Space` و `Pause` / `Ctrl+Break` | تبدیل دستی متن انتخاب‌شده از طریق کلیپ‌بورد امن (`ClipboardSnapshot`)؛ در صورت خالی بودن انتخاب، تبدیل آخرین کلمه‌ی غیرتبدیل‌شده |
-| `Ctrl+Alt+P` | توقف موقت / از سرگیری (`Pause / Resume`) |
-| `Tab` (وقتی پاپ‌آپ فعال است) | پذیرش پیشنهاد دوحرفی با `CAS` تک‌برنده (`Alt+Tab` / `Ctrl+Tab` / `Shift+Tab` دست‌نخورده می‌مانند) |
-| `Esc` یا ادامه‌ی تایپ | بستن پاپ‌آپ `Tab` (TTL خودکار `3500 ms`) |
-| منوی tray → `Layout` | `Auto` / `ISIRI 9147` / `Legacy` |
-| منوی tray → `Open Exceptions File...` | ساخت اتمی `[]` در صورت نبودن فایل و باز کردن `exceptions.json` |
-| منوی tray → `Exclude Recent App` | افزودن سریع یکی از ۶ اپلیکیشن اخیر (`RecentExeRing`) به لیست استثناها |
+| `Shift+Backspace` | Stacked Undo up to 8 recent auto-fixes (restores each entry's `original_hkl`) |
+| `Ctrl+Shift+Space` and `Pause` / `Ctrl+Break` | Manual conversion of selected text via safe clipboard (`ClipboardSnapshot`); falls back to the last unconverted word if selection is empty |
+| `Ctrl+Alt+P` | Pause / Resume toggle |
+| `Tab` (while popup is active) | Accept 2-char suggestion via single-winner `CAS` (`Alt+Tab` / `Ctrl+Tab` / `Shift+Tab` remain untouched) |
+| `Esc` or continued typing | Dismiss `Tab` popup (automatic `3500 ms` TTL) |
+| Tray menu → `Layout` | `Auto` / `ISIRI 9147` / `Legacy` |
+| Tray menu → `Open Exceptions File...` | Atomically creates `[]` if missing and opens `exceptions.json` |
+| Tray menu → `Exclude Recent App` | Quickly exclude one of the last 6 apps (`RecentExeRing`) |
 
 ---
 
-## ۳. دو لی‌آوت فارسی و سازگاری با ویندوز ۱۰/۱۱
+## 3. Dual Persian Layouts & Windows 10/11 Compatibility
 
-- **`ISIRI 9147` (`00050429`, `kbdfar.dll`):** کلید `پ` روی `m` و `ZWNJ` روی `Shift+B` و `Shift+Space`. روی Windows 10/11 هندل `HKL` جایگزین‌شده (`0xF0xx0429`) از طریق تطبیق `Layout Id` در رجیستری (`HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts`) شناسایی می‌شود.
-- **`Persian Legacy` (`00000429`, `kbdfa.dll`):** کلید `پ` روی `\`, `ئ` روی `m`, `ZWNJ` روی `Ctrl+Shift+2` (`Shift+Space` فاصله‌ی معمولی است).
-- اگر هر دو نصب باشند، برنامه آخرین `HKL` فارسی انتخاب‌شده‌ی کاربر را بین سوییچ‌های `EN ⇄ FA` حفظ می‌کند و از منوی tray می‌توان حالت را روی `Auto` / `ISIRI 9147` / `Legacy` قفل کرد.
-- روی `FA→EN` وقتی `target_hkl == 0` برگردد، آخرین `HKL` انگلیسی فعال (یا `0x0409` در صورت موجود بودن) انتخاب می‌شود.
-
----
-
-## ۴. محدودیت‌های ویندوز: UIPI، SmartScreen و Quirk اپلیکیشن‌ها
-
-- **پنجره‌های Elevated / Admin (UIPI):** `akl-tray.exe` بدون درخواست اجباری دسترسی Administrator اجرا می‌شود. ویندوز اجازه‌ی `SendInput` یا `WM_INPUTLANGCHANGEREQUEST` به پنجره‌های سطح بالاتر را نمی‌دهد (`ERROR_ACCESS_DENIED = 5`). در این پنجره‌ها باید یا به‌صورت دستی زبان را تغییر دهید یا برنامه را آگاهانه با همان سطح اجرا کنید (پیش‌فرض توصیه‌شده: غیرادمین).
-- **هشدار SmartScreen:** باینری‌های بدون امضای دیجیتال (Digital Signature) ممکن است هشدار Windows Defender SmartScreen نشان دهند. قبل از اجرا، `SHA-256` فایل Release را بررسی کنید (امضای کد / انتشار Store در فاز ۳ برنامه است).
-- **Quirk اپلیکیشن‌ها:**
-  - **Windows 11 Notepad (`RichEditD2DPT`):** به‌جای `EM_REPLACESEL` از پروفایل `notepad_d2d_pacing` (`40 ms` فاصله پس از پاک‌سازی + `1 ms` فاصله بین کاراکترها) استفاده می‌شود (و هنگام `Alt+Tab` نیز کلاس فرزند فوکوس‌شده با `GetGUIThreadInfo` خوانده می‌شود). مسیر `EM_GETSEL`/`EM_SETSEL`/`EM_REPLACESEL` با `SMTO_ABORTIFHUNG = 150 ms` صرفاً برای کلاس‌های کلاسیک Win32 `Edit` / `RichEdit*` (`is_win32_edit_class`) فعال است و سایر پنجره‌ها به `SendInput` می‌روند.
-  - **مرورگرهای Chromium و Gecko (`chrome.exe`, `msedge.exe`, `brave.exe`, `vivaldi.exe`, `opera.exe`, `arc.exe`, `chromium.exe`, `thorium.exe`, `firefox.exe`, `zen.exe`, `librewolf.exe`, `floorp.exe`, `waterfox.exe`, `thunderbird.exe`):** در Chromium، تکرار کاراکترهای مجاور (مثل `rr`) با شکافتن چانک و فاصله‌ی `3 ms` (`build_chromium_split_chunks`)، مکث `12 ms` پس از `VK_BACK` (با scan code سخت‌افزاری `0x0E`) و `drop_completion` (هنگام نبود فاصله‌ی انتهایی) اعمال می‌شود. در Gecko (`MozillaWindowClass`) مسیر مستقیم `SendInput` بدون `EM_REPLACESEL` فعال است.
-  - **اپلیکیشن‌های Electron / CEF / WebView2 (`Chrome_WidgetWin_*` / `Chrome_RenderWidgetHostHWND` و میزبان‌هایی مانند `antigravity.exe`, `olk.exe` New Outlook, `ms-teams.exe`, `notion.exe`, `figma.exe`, `claude.exe`, `chatgpt.exe`, `postman.exe`, `linear.exe`, `spotify.exe`, `discord.exe`, `slack.exe`):** بدون `EM_REPLACESEL` و بدون `drop_completion`، همراه با `split_chromium_repeats` و مکث `12 ms` اجرا می‌شوند (و فوکوس روی پنجره‌های داخلی مثل `Intermediate D3D Window` کلاس Chromium را از بین نمی‌برد).
-  - **ادیتورهای وب Canvas / سنگین در همه‌ی مرورگرها (تشخیص صرفاً در RAM از عنوان تب):** Google Docs / Sheets / Slides (عناوین انگلیسی و فارسی)، Microsoft Office Online (`.docx`/`.pptx`/`Microsoft Word`/`PowerPoint`/`OneNote`)، Canva، Figma، Miro و Excalidraw پروفایل `slow_web_editor` (`18 ms` مکث پیش از پاک‌سازی + ارسال تک‌تک `VK_BACK` با فاصله‌ی `4 ms` + مکث `25 ms` پیش از متن، بدون `drop_completion`) را دریافت می‌کنند. *(اصلاح خودکار روی کلید `Enter` عمداً تا فاز ۲ و `Enter Guard` غیرفعال است تا در چت‌ها و فرم‌ها باعث ارسال/ثبت ناخواسته نشود.)*
-  - **Microsoft Office (`winword.exe`, `outlook.exe`, `powerpnt.exe`, `onenote.exe`) و صفحه‌گسترده‌ها (`excel.exe`, `scalc.exe`):** آفیس از `word_prepare_layout` استفاده می‌کند تا `WM_INPUTLANGCHANGEREQUEST` پیش از تزریق ارسال شود؛ در صفحه‌گسترده‌ها `AutoFix` خاموش است تا فرمول‌ها دست‌نخورده بمانند.
-  - **ترمینال‌ها و IDEهای کد (`wt.exe`, `windowsterminal.exe`, `powershell.exe`, `pwsh.exe`, `putty.exe`, `tabby.exe`, `alacritty.exe`, `wezterm-gui.exe`, `termius.exe`, `wsl.exe`, کلاس‌های `ConsoleWindowClass`/`CASCADIA_HOSTING_WINDOW_CLASS`/`xterm-helper-textarea` و IDEهای `code.exe`, `code-insiders.exe`, `devenv.exe`, خانواده‌ی JetBrains، `sublime_text.exe`, `zed.exe`):** `AutoFix` و پاپ‌آپ `Tab` غیرفعال هستند تا کد و دستورات CLI مختل نشوند. در اپ‌های چت هوش مصنوعی مثل `antigravity.exe` تبدیل خودکار فعال است و فقط در ترمینال داخلی آن (`xterm-helper-textarea`) خاموش می‌شود.
-  - **حریم خصوصی و کنترل از راه دور (`HARD_EXCLUDE_PATTERNS`):** مدیران رمز عبور و کیف‌پول‌ها (`keepass*`, `1password`, `bitwarden`, `nordpass`, `keeper`, `authy`, `exodus`, `electrum`, `ledger`, `trezor` و ...) و ابزارهای ریموت/VM (`mstsc`, `vmware`, `virtualbox`, `vmconnect`, `qemu`, `anydesk`, `teamviewer`, `rustdesk`, `vncviewer`, `moonlight`, `scrcpy`, `citrix` و ...) به‌طور کامل مستثنی هستند.
-  - **دیالوگ فایل (`#32770`):** مهلت `1000 ms` پس از باز شدن اعمال می‌شود و `AutoFix` روی آن غیرفعال است.
-  - **Telegram Desktop / Qt:** مستطیل‌های جعلی `≤ 2 px` مکان‌نما (به‌خصوص در DPI `200%`) توسط `filter_caret_rect` رد می‌شوند.
-  - **WinUI3 `FocusInWindow` و Chromium `ComboOfItem`:** از UIA `TextPattern` caret probing مستثنی شده‌اند تا از کرش/هنگ سمت اپ جلوگیری شود.
+- **`ISIRI 9147` (`00050429`, `kbdfar.dll`):** `پ` on `m`, `ZWNJ` on `Shift+B` and `Shift+Space`. On Windows 10/11, substituted `HKL` handles (`0xF0xx0429`) are identified by matching registry `Layout Id` under `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts`.
+- **`Persian Legacy` (`00000429`, `kbdfa.dll`):** `پ` on `\`, `ئ` on `m`, `ZWNJ` on `Ctrl+Shift+2` (`Shift+Space` is an ordinary space).
+- When both layouts are installed, the app preserves the user's last active Persian `HKL` across `EN ⇄ FA` switches, and the tray menu allows locking to `Auto` / `ISIRI 9147` / `Legacy`.
+- On `FA→EN` when `target_hkl == 0`, the app selects the last active English `HKL` (or `0x0409` if installed).
 
 ---
 
-## ۵. نکات مهم در تفسیر بنچمارک‌ها
+## 4. Windows Constraints: UIPI, SmartScreen & Per-App Quirks
 
-سه معیار جداگانه وجود دارند و نباید با هم اشتباه گرفته شوند:
-
-1. **`KeyGate::evaluate` (در `crates/platform-win`):** فقط تصمیم lock-free اتمی روی رویداد خام (`avg = 0.068 µs`, `p99 = 0.100 µs` در `200,000` تکرار Release؛ سقف `≤ 6.5 µs`). شامل سربار OS hook dispatch، `GetTickCount64()`، `try_send` به کانال، و `CallNextHookEx` نیست.
-2. **Callback کامل `WH_KEYBOARD_LL`:** شامل `KeyGate::evaluate` به‌علاوه‌ی سربار ویندوز، خواندن `KBDLLHOOKSTRUCT`، `GetTickCount64()`، ارسال non-blocking روی `crossbeam_channel` و فراخوانی `CallNextHookEx`. هیچ I/O، UIA، `GetWindowTextW`، قفل `Mutex` یا تخصیص حافظه در آن وجود ندارد.
-3. **`akl bench --iters 200000` (آفلاین):** پایپ‌لاین تشخیص کلمه (`Detector::detect_events`: decode + normalizer + hard guards + lookup FST + supplement) روی ترد کارگر (`avg = 1.492 µs`, `p50 = 1.200 µs`, `p95 = 2.900 µs`, `p99 = 4.000 µs`؛ سقف `avg ≤ 6.5 µs` و `p99 ≤ 20.0 µs`).
-
----
-
-## ۶. تضمین‌های حریم خصوصی
-
-- **صفر تماس شبکه:** هیچ کد شبکه یا تله‌متری در workspace وجود ندارد.
-- **صفر لاگ خام کلیدها:** هیچ کلمه یا کلید تایپ‌شده‌ای در فایل یا کنسول ثبت نمی‌شود.
-- **پاک‌سازی و قفل حافظه:** `DecodedPair`، `TabOffer`، بافرهای کلیپ‌بورد و `WordBuffer` از `Zeroize`/`ZeroizeOnDrop` استفاده می‌کنند و هر دو اسلایس ثابت `WordBuffer` در زمان اجرای `runtime` با `VirtualLock` پین و هنگام خروج `VirtualUnlock` می‌شوند.
-- **UIA فقط-پرچم:** `UiaWorkerHandle` فقط `CurrentIsPassword`، `CurrentClassName` (صرفاً مقایسه با `"xterm-helper-textarea"`) و `BoundingRectangle` (برای جای‌گذاری `pwhint`) را می‌خواند و هرگز `ValuePattern` یا `TextPattern.GetText` را صدا نمی‌زند.
-- **`pwhint` بدون متن کلید:** برچسب نمایشی صرفاً `"FA"`, `"EN"`, `"FA · CAPS"` یا `"EN · CAPS"` است و با `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` کلیک/فوکوس را نمی‌رباید.
-- **کلیپ‌بورد ایمن و `SeedTracker`:** تبدیل انتخاب دستی با `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`, `CanUploadToCloudClipboard` (`DWORD 0`) و بررسی `GetClipboardSequenceNumber` داخل قفل باز کلیپ‌بورد محافظت می‌شود. `SeedTracker` کلمات BIP-0039 را با بافر پشته‌ی صفرشده `[u8; 8]` و بدون نگه‌داشتن هیچ کلمه‌ی کاربری بررسی می‌کند (۴ کلمه متوالی → سپر فعال و وتوی `60 s`).
-- **وتوی اسرار در `ExceptionStore`:** توکن‌های پرانتروپی، رمزها، کلمات ترمینال و کلمات حروف‌بزرگ/مخلوط در مسیر خودکار ذخیره نمی‌شوند.
+- **Elevated / Administrator Windows (UIPI):** `akl-tray.exe` runs non-elevated by default. Windows blocks synthetic `SendInput` and `WM_INPUTLANGCHANGEREQUEST` targeting higher-integrity windows (`ERROR_ACCESS_DENIED = 5`). In elevated windows, switch layout manually or consciously run at matching elevation (recommended default: non-admin).
+- **SmartScreen Warning:** Unsigned binaries may trigger a Windows Defender SmartScreen prompt. Verify `SHA-256` checksums before running Release builds (code signing / Store distribution is planned for Phase 3).
+- **Application Quirks:**
+  - **Windows 11 Notepad (`RichEditD2DPT`):** Uses `notepad_d2d_pacing` (`40 ms` post-delete gap + `1 ms` per-char pacing) instead of `EM_REPLACESEL` (and inspects the focused child class via `GetGUIThreadInfo` on `Alt+Tab`). `EM_GETSEL`/`EM_SETSEL`/`EM_REPLACESEL` with `SMTO_ABORTIFHUNG = 150 ms` is gated strictly to classic Win32 `Edit` / `RichEdit*` classes (`is_win32_edit_class`); all other windows use `SendInput`.
+  - **Chromium & Gecko Browsers (`chrome.exe`, `msedge.exe`, `brave.exe`, `vivaldi.exe`, `opera.exe`, `arc.exe`, `chromium.exe`, `thorium.exe`, `firefox.exe`, `zen.exe`, `librewolf.exe`, `floorp.exe`, `waterfox.exe`, `thunderbird.exe`):** Chromium splits adjacent repeated characters (e.g., `rr`) into separate chunks with a `3 ms` pause (`build_chromium_split_chunks`), applies a `12 ms` gap after `VK_BACK` (with hardware scan code `0x0E`), and uses `drop_completion` when there is no trailing space. Gecko (`MozillaWindowClass`) uses direct `SendInput` without `EM_REPLACESEL`.
+  - **Electron / CEF / WebView2 Apps (`Chrome_WidgetWin_*` / `Chrome_RenderWidgetHostHWND` and hosts such as `antigravity.exe`, `olk.exe` New Outlook, `ms-teams.exe`, `notion.exe`, `figma.exe`, `claude.exe`, `chatgpt.exe`, `postman.exe`, `linear.exe`, `spotify.exe`, `discord.exe`, `slack.exe`):** Disable `EM_REPLACESEL` and `drop_completion`, keep `split_chromium_repeats` and the `12 ms` delete gap (and focus on child windows such as `Intermediate D3D Window` preserves the Chromium classification).
+  - **Canvas / Heavy Web Editors Across All Browsers (detected strictly in RAM from tab title):** Google Docs / Sheets / Slides (English and Persian UI titles: `اسناد Google`, `کاربرگ‌های Google`, `اسلایدهای Google`, `گوگل داکس`), Microsoft Office Online (`.docx`/`.pptx`/`Microsoft Word`/`PowerPoint`/`OneNote`), Canva, Figma, Miro, and Excalidraw receive `slow_web_editor` pacing (`18 ms` pre-delete settle + `4 ms` per-`VK_BACK` pacing + `25 ms` post-delete gap, no `drop_completion`). *(Auto-fix on `Enter` is intentionally deferred to Phase 2 `Enter Guard` to avoid accidental chat/form submission.)*
+  - **Microsoft Office (`winword.exe`, `outlook.exe`, `powerpnt.exe`, `onenote.exe`) & Spreadsheets (`excel.exe`, `scalc.exe`):** Office uses `word_prepare_layout` to post `WM_INPUTLANGCHANGEREQUEST` before injecting text; spreadsheets disable `AutoFix` so formulas remain untouched.
+  - **Terminals & Code IDEs (`wt.exe`, `windowsterminal.exe`, `powershell.exe`, `pwsh.exe`, `putty.exe`, `tabby.exe`, `alacritty.exe`, `wezterm-gui.exe`, `termius.exe`, `wsl.exe`, window classes `ConsoleWindowClass`/`CASCADIA_HOSTING_WINDOW_CLASS`/`xterm-helper-textarea`, and IDEs `code.exe`, `code-insiders.exe`, `devenv.exe`, JetBrains suite, `sublime_text.exe`, `zed.exe`):** Both `AutoFix` and `Tab` popup are disabled so code and CLI commands are never disrupted. In AI chat hosts like `antigravity.exe`, auto-switching stays active in chat inputs and turns off only inside embedded terminals (`xterm-helper-textarea`).
+  - **Privacy & Remote Control (`HARD_EXCLUDE_PATTERNS`):** Password managers and crypto wallets (`keepass*`, `1password`, `bitwarden`, `nordpass`, `keeper`, `authy`, `exodus`, `electrum`, `ledger`, `trezor`, etc.) and remote/VM tools (`mstsc`, `vmware`, `virtualbox`, `vmconnect`, `qemu`, `anydesk`, `teamviewer`, `rustdesk`, `vncviewer`, `moonlight`, `scrcpy`, `citrix`, etc.) are hard-excluded.
+  - **File Dialogs (`#32770`):** Enforces `1000 ms` grace suppression upon opening and disables `AutoFix`.
+  - **Telegram Desktop / Qt:** Fake `≤ 2 px` caret rects (notably at `200%` DPI) are rejected by `filter_caret_rect`.
+  - **WinUI3 `FocusInWindow` & Chromium `ComboOfItem`:** Excluded from UIA `TextPattern` caret probing to avoid app crashes/hangs.
 
 ---
 
-## ۷. چک‌لیست QA زنده‌ی ۸ اپلیکیشن روی ویندوز
+## 5. Interpreting Benchmarks Correctly
 
-> این چک‌لیست برای اجرای دستی روی ماشین Windows 10/11 (شامل اسکیلینگ DPI بالا) طراحی شده است و در زمان بیلد خودکار هنوز تکمیل‌شده علامت‌گذاری نشده است.
+Three distinct measurements exist and must not be conflated:
+
+1. **`KeyGate::evaluate` (in `crates/platform-win`):** Pure lock-free atomic hot-path decision on a raw event (`avg = 0.068 µs`, `p99 = 0.100 µs` over `200,000` Release iterations; ceiling `≤ 6.5 µs`). Excludes OS hook dispatch overhead, `GetTickCount64()`, channel `try_send`, and `CallNextHookEx`.
+2. **Full `WH_KEYBOARD_LL` Callback:** Includes `KeyGate::evaluate` plus Windows dispatch overhead, reading `KBDLLHOOKSTRUCT`, `GetTickCount64()`, non-blocking `crossbeam_channel::try_send`, and `CallNextHookEx`. Contains zero I/O, zero UIA, zero `GetWindowTextW`, zero `Mutex`, and zero heap allocations.
+3. **`akl bench --iters 200000` (offline):** Worker-thread word detection pipeline (`Detector::detect_events`: decode + normalizer + hard guards + FST + supplements) (`avg = 1.492 µs`, `p50 = 1.200 µs`, `p95 = 2.900 µs`, `p99 = 4.000 µs`; ceilings `avg ≤ 6.5 µs`, `p99 ≤ 20.0 µs`).
+
+---
+
+## 6. Privacy Guarantees
+
+- **Zero Network Calls:** No networking or telemetry code exists anywhere in the workspace.
+- **Zero Raw Keystroke Logging:** No typed character, word, or window title is ever written to disk or console.
+- **Memory Zeroization & Locking:** `DecodedPair`, `TabOffer`, clipboard buffers, and `WordBuffer` use `Zeroize`/`ZeroizeOnDrop`, and both fixed slices of `WordBuffer` are pinned via `VirtualLock` at runtime start and unlocked via `VirtualUnlock` on exit.
+- **Flag-Only UIA:** `UiaWorkerHandle` queries only `CurrentIsPassword`, `CurrentClassName` (solely compared against `"xterm-helper-textarea"`), and `BoundingRectangle` (for `pwhint` placement), and never calls `ValuePattern` or `TextPattern.GetText`.
+- **Zero-Keystroke `pwhint`:** Displays strictly `"FA"`, `"EN"`, `"FA · CAPS"`, or `"EN · CAPS"` with `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` so it never steals focus or clicks.
+- **Safe Clipboard & `SeedTracker`:** Manual selection conversion protects clipboard data with `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`, `CanUploadToCloudClipboard` (`DWORD 0`), and `GetClipboardSequenceNumber` checks inside the open clipboard lock. `SeedTracker` checks BIP-0039 words using a zeroized stack `[u8; 8]` buffer without retaining any user words (4 consecutive words → active shield and `60 s` persistence veto).
+- **Secret Veto in `ExceptionStore`:** High-entropy tokens, secrets, terminal inputs, and mixed-case/all-caps tokens are never auto-persisted.
+
+---
+
+## 7. Live 8-App Windows QA Checklist
+
+> Designed for manual execution on Windows 10/11 (including high-DPI scaling) and intentionally left unchecked until run on a live Windows desktop.
 
 - [ ] **1. Windows 11 Notepad (`RichEditD2DPT`)**
-  - تایپ `sghl ` (EN→FA) بدون افت یا جابه‌جایی کاراکتر؛ بررسی `Shift+Backspace` Undo و بازگشت `HKL`.
-  - تایپ `fBi ` و پذیرش با `Tab` (مطمئن شوید `Tab` کلید رهاشده اضافه یا tab واقعی درج نمی‌کند).
-  - بررسی Notepad کلاسیک (`Edit`) روی Windows 10 در صورت دسترسی (`EM_REPLACESEL`).
-- [ ] **2. Google Chrome / Microsoft Edge (+ فیلد Password و `pwhint`)**
-  - تایپ کلمات دارای حروف تکراری (مثل `bookkeeper` / `hello` / `ممنون`) بدون حذف کاراکتر در تزریق.
-  - ورود به یک `<input type="password">`: نمایش فوری `pwhint` فقط با `"EN"`/`"FA"` و به‌روزرسانی زنده با `CapsLock` و `Alt+Shift`.
-  - بررسی عدم سرقت فوکوس و عبور کلیک (`WS_EX_TRANSPARENT`) از روی `pwhint` و مخفی‌شدن فوری هنگام خروج از فیلد رمز یا در حالت تمام‌صفحه.
-- [ ] **3. Telegram Desktop (مکان‌نمای جعلی `≤ 2 px` در DPI `200%`)**
-  - روی نمایشگر با مقیاس `200%`، تایپ `fBi ` و بررسی اینکه پاپ‌آپ `Tab` در گوشه‌ی `(0, 0)` یا روی مکان‌نمای جعلی `2 px` ظاهر نمی‌شود و در RTL لبه‌ی راست به caret تراز است.
-  - بررسی عدم تداخل با unread badge در عنوان پنجره (`(3) Telegram` فقط در RAM حذف می‌شود).
+  - Type `sghl ` (EN→FA) with no dropped or transposed characters; verify `Shift+Backspace` Undo and `HKL` restoration.
+  - Type `fBi ` and accept with `Tab` (verify `Tab` leaves no stray tab character or orphaned key-up).
+  - Verify classic Notepad (`Edit`) on Windows 10 if available (`EM_REPLACESEL`).
+- [ ] **2. Google Chrome / Microsoft Edge (+ Password Field & `pwhint`)**
+  - Type words with repeated letters (e.g., `bookkeeper` / `hello` / `ممنون`) with zero dropped characters during injection.
+  - Focus an `<input type="password">`: verify immediate `pwhint` pill showing only `"EN"`/`"FA"`, updating live on `CapsLock` and `Alt+Shift`.
+  - Verify zero focus stealing, click-through (`WS_EX_TRANSPARENT`) on `pwhint`, and immediate hide on leaving the password field or entering fullscreen.
+- [ ] **3. Telegram Desktop (Fake `≤ 2 px` Caret at `200%` DPI)**
+  - At `200%` display scaling, type `fBi ` and verify the `Tab` popup does not appear at `(0, 0)` or on a bogus `2 px` caret, and right-aligns to the caret in RTL.
+  - Verify unread counters in the window title (`(3) Telegram`) are stripped strictly in RAM without interfering.
 - [ ] **4. WhatsApp WinUI3**
-  - بررسی پایداری UI بدون هنگ/کرش تحت گارد `FocusInWindow`.
-  - تایپ `sghl `، `]x,vd `، و `ldBo,hl ` (`می‌خوام`) و بررسی حفظ نیم‌فاصله و راست‌به‌چپ.
+  - Verify UI stability without hangs/crashes under the `FocusInWindow` guard.
+  - Type `sghl `, `]x,vd `, and `ldBo,hl ` (`می‌خوام`) and verify ZWNJ and RTL preservation.
 - [ ] **5. Microsoft Word (`winword.exe`)**
-  - بررسی `word_prepare_layout` در تبدیل `sghl ` و سپس ادامه‌ی تایپ فارسی (نباید اولین حرف بعدی انگلیسی تایپ شود).
-  - بررسی `Ctrl+Shift+Space` روی متن انتخاب‌شده‌ی چندکلمه‌ای و حفظ نشدن در تاریخچه‌ی `Win+V`.
+  - Verify `word_prepare_layout` when converting `sghl ` and continuing in Persian (first subsequent letter must not type in English).
+  - Verify `Ctrl+Shift+Space` on a multi-word selection and confirm nothing enters `Win+V` clipboard history.
 - [ ] **6. Obsidian (Electron)**
-  - تایپ در ادیتور Markdown (چک کردن عدم خوردن حروف تکراری و Undo متوالی ۲ کلمه با `Shift+Backspace`).
-  - بررسی که `api`, `github`, `sdk`, `cfg`, `svg` هرگز تبدیل اشتباه `EN→FA` نمی‌شوند.
-- [ ] **7. VS Code + ترمینال داخلی (`xterm-helper-textarea`)**
-  - اطمینان از غیرفعال بودن `AutoFix` و پاپ‌آپ `Tab` هم در ادیتور و هم داخل ترمینال یکپارچه (`xterm-helper-textarea`) و عدم نمایش کاذب `pwhint`.
-  - بررسی تبدیل دستی `Ctrl+Shift+Space` روی یک **انتخاب واقعی** و یک **حالت بدون انتخاب** (`vscode-editor-data` با `isFromEmptySelection: true` نباید کل خط را اشتباهاً جایگزین کند!).
+  - Type in the Markdown editor (verify repeated letters are intact and two consecutive `Shift+Backspace` Undos revert cleanly).
+  - Verify `api`, `github`, `sdk`, `cfg`, and `svg` never falsely `AutoFix` from EN→FA.
+- [ ] **7. VS Code + Integrated Terminal (`xterm-helper-textarea`)**
+  - Verify `AutoFix` and `Tab` popup stay disabled in both the editor and embedded terminal (`xterm-helper-textarea`), with no false `pwhint`.
+  - Test manual `Ctrl+Shift+Space` on a **real selection** and with **no selection** (`vscode-editor-data` with `isFromEmptySelection: true` must never replace the whole line).
 - [ ] **8. Windows Terminal (`wt.exe`)**
-  - تایپ دستورات دوحرفی و سه‌حرفی (`ls`, `cd`, `git`, `sdk`, `cfg`, `sghl`) بدون هیچ `AutoFix`، هیچ پاپ‌آپ `Tab` و هیچ هشدار کاذب `pwhint`.
-  - بررسی اینکه `Ctrl+Shift+Space` یا `Pause` / `Ctrl+Break` در صورت فشردن دستی فقط روی انتخاب واقعی کار می‌کند و `Ctrl+Alt+P` کل ابزار را متوقف/فعال می‌کند.
-- [ ] **بررسی تکمیلی سیستم:** ری‌استارت `explorer.exe` (بازیابی آیکون tray با `TaskbarCreated`)، `AltGr+P` (نباید Pause بزند)، و `Log out / Shutdown` (`WM_QUERYENDSESSION`).
+  - Type 2- and 3-letter commands (`ls`, `cd`, `git`, `sdk`, `cfg`, `sghl`) with zero `AutoFix`, zero `Tab` popup, and zero false `pwhint`.
+  - Verify manual `Ctrl+Shift+Space` / `Pause` / `Ctrl+Break` operates only on real selections, and `Ctrl+Alt+P` pauses/resumes cleanly.
+- [ ] **Additional System Checks:** Restart `explorer.exe` (tray icon restored via `TaskbarCreated`), press `AltGr+P` (must not trigger Pause), and test `Log out / Shutdown` (`WM_QUERYENDSESSION`).

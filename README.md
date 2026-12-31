@@ -2,18 +2,18 @@
 
 Automatically detect and switch keyboard language while typing (**English ⇄ Persian** on Windows) — built for a frictionless, fast, privacy-first, and accurate bilingual typing experience.
 
-> **وضعیت فعلی (`v0.1.0` — Milestone فاز ۱):** **فاز ۰ و هسته‌ی فاز ۱ (`akl-tray.exe`، `platform-win`، `engine`، `SeedTracker`، مکمل‌های `MIT` فنی و فارسی، علائم نگارشی/پرانتز/گیومه، ترکیب‌های انگلیسی+فارسی و کلمات مرکب، پوشش Electron/Gecko/Office/Canvas، `Auto-Return`، `pwhint` و پاپ‌آپ `Tab`) پیاده‌سازی و در Release تأیید شده‌اند** (`Rust: 94 passed, 1 ignored` · `Python: 5/5` · `Golden: 64/64` · `Zero-FP: 101/101` · `User-Regressions: 11/11` · `Scenarios: 57/57` · `Extra-Keys: 0` · `KeyGate: 0.068 µs` · `Detect: 1.492 µs`). فازهای ۲ و ۳ (`Enter Guard`، `CharGRU-LM`/`ContextGRU-LM` و `settings-ui`) برنامه‌ریزی‌شده (`planned`) هستند.
+> **Current Status (`v0.1.0` — Phase 1 Milestone):** **Phase 0 and the Phase 1 core (`akl-tray.exe`, `platform-win`, `engine`, `SeedTracker`, permissive `MIT` tech and Persian supplements, punctuation/parenthesis/guillemet conversion, hybrid EN+FA morphology & compound words, Electron/Gecko/Office/Canvas coverage, `Auto-Return`, `pwhint`, and `Tab` popup) are implemented and verified in Release** (`Rust: 94 passed, 1 ignored` · `Python: 5/5` · `Golden: 64/64` · `Zero-FP: 101/101` · `User-Regressions: 11/11` · `Scenarios: 57/57` · `Extra-Keys: 0` · `KeyGate: 0.068 µs` · `Detect: 1.492 µs`). Phases 2 and 3 (`Enter Guard`, `CharGRU-LM`/`ContextGRU-LM`, and `settings-ui`) are **`planned`**.
 
-## نصب و اجرا (نسخه‌ی پرتابل)
+## Portable Installation & Usage
 
-1. فایل `auto-keyboard-layout-v0.1.0-windows-x86_64.zip` را از صفحه‌ی [GitHub Releases](https://github.com/mreza-zare/auto-keyboard-layout/releases) دانلود و `SHA256SUMS.txt` را بررسی کنید.
-2. پوشه را اکسترکت کنید و روی `akl-tray.exe` دوبار کلیک کنید (پوشه‌ی `data\` کنار `.exe` است و نیازی به نصب یا `--dev-data` نیست).
-3. حداقل یک لی‌آوت فارسی (`ISIRI 9147 Standard` یا `Persian Legacy`) باید در ویندوز نصب باشد.
+1. Download `auto-keyboard-layout-v0.1.0-windows-x86_64.zip` from [GitHub Releases](https://github.com/mreza-zare/auto-keyboard-layout/releases) and verify `SHA256SUMS.txt`.
+2. Extract the archive and double-click `akl-tray.exe` (the `data\` folder sits next to the `.exe`, so no installer or `--dev-data` flag is needed).
+3. At least one Persian keyboard layout (`ISIRI 9147 Standard` or `Persian Legacy`) must be installed in Windows.
 
-## ساخت از سورس و توسعه
+## Building from Source & Development
 
 ```powershell
-# تست کامل، ارزیابی، بنچمارک و ساخت باینری Release
+# Full tests, offline evaluation, benchmark, and Release binary build
 cargo test --workspace --release
 cargo run --release -p akl-cli -- eval
 cargo run --release -p akl-cli -- test "of sghl ]x,vd salam docker ls 123"
@@ -21,22 +21,22 @@ cargo run --release -p akl-cli -- collisions --top 25
 cargo run --release -p akl-cli -- bench --iters 200000
 cargo build --release -p app-tray
 
-# اجرای برنامه از ریشه‌ی مخزن (استفاده از ./data/)
+# Run from the repository root using ./data/
 .\target\release\akl-tray.exe --dev-data
 ```
 
-## مستندات
+## Documentation
 
-نقطه‌ی شروع: **[docs/index.md](docs/index.md)**
+Start here: **[docs/index.md](docs/index.md)**
 
-- **[CHANGELOG.md](CHANGELOG.md)** — تاریخچه‌ی انتشارها و تغییرات هر نسخه (`v0.1.0`)
-- **[operations.md](docs/operations.md)** — راهنمای اجرا، لایسنس فایل‌های دیتا، میانبرها، UIPI/SmartScreen، نکته‌ی بنچمارک و چک‌لیست QA زنده‌ی ۸ اپلیکیشن
-- **[product.md](docs/product.md)** — قطب‌نمای ۱۱ ستاره، `frictionless`، قوانین UX و محدودیت‌ها
-- **[architecture.md](docs/architecture.md)** — پایپ‌لاین فنی، برخوردهای `EN×FA`، ساختار crateها و نقشه راه فازهای ۰ تا ۳
-- **[decisions.md](docs/decisions.md)** — تصمیمات ماندگار (`ADR-001` تا `ADR-009`)
-- **[oss-research.md](docs/oss-research.md)** — تشریح کدبه‌کد ۱۱ ریپوی اوپن‌سورس و گزینش بهترین جزء
+- **[CHANGELOG.md](CHANGELOG.md)** — Official release history and per-version changes (`v0.1.0`)
+- **[operations.md](docs/operations.md)** — Running `akl-tray.exe`, data-file licenses, shortcuts, UIPI/SmartScreen, benchmark caveats, and the 8-app live Windows QA checklist
+- **[product.md](docs/product.md)** — 11-star experience compass, `frictionless` principles, UX rules, and non-goals
+- **[architecture.md](docs/architecture.md)** — 6-stage pipeline, `EN × FA` collisions, workspace crate structure, and Phase 0–3 roadmap
+- **[decisions.md](docs/decisions.md)** — Durable architecture & product decisions (`ADR-001` through `ADR-009`)
+- **[oss-research.md](docs/oss-research.md)** — Code-level dissection of 11 open-source repositories and Best-of-Breed component selection
 
-## لایسنس
+## License
 
-- کد پروژه: `MIT OR Apache-2.0`
-- دیتای فرکانس مبتنی بر `FrequencyWords`: جداگانه تحت `CC BY-SA 4.0`.
+- Project source code: `MIT OR Apache-2.0`
+- `FrequencyWords`-derived frequency data: separately licensed under `CC BY-SA 4.0`.

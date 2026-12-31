@@ -1,111 +1,111 @@
 # Product & UX Compass
 
-- **Status:** `current` (فاز ۰ و هسته‌ی فاز ۱ پیاده‌سازی شده‌اند؛ قابلیت‌های فازهای ۲ و ۳ هنوز **planned / approved** هستند)
-- **Audience:** مالک پروژه، طراحان UX، مشارکت‌کنندگان و ایجنت‌های کدنویسی
+- **Status:** `current` (Phase 0 and the Phase 1 core are implemented; Phase 2 and Phase 3 capabilities remain **planned / approved**)
+- **Audience:** Project owner, UX designers, contributors, and coding agents
 - **Profile:** `Standard`
 
 ---
 
-## ۱. وضعیت فعلی (Implemented)
+## 1. Current State (Implemented)
 
-- **فاز ۰ (هسته‌ی آفلاین و سندباکس `akl`)** و **هسته‌ی فاز ۱ (`engine`, `platform-win`, `akl-tray.exe`, `Auto-Return`, علائم نگارشی/پرانتز/گیومه و آرشیو رگرسیون باگ‌های کاربر)** پیاده‌سازی و تأیید شده‌اند.
-- QA زنده‌ی ۸ اپلیکیشن فاز ۱ در جریان است و قابلیت‌های فاز ۲ و ۳ (مدل‌های عصبی کانتکست، `Enter Guard`، `EWMA` و `settings-ui`) هنوز **`planned`** هستند.
-
----
-
-## ۲. بیانیه اصلی محصول (نقل مستقیم از مالک پروژه)
-
-> «هر کدوم از ریپوهای موجود رو به اجزای ریزتر تجزیه کنیم.
-> بعد بین مجموعه اجزای همه ریپوها به صورت یکجا، برای هر کار بهترین جز را گزینش کنیم.
->
-> نهایتا با ترکیب اجزا گزینش شده از ریپوهای مختلف + حل مسائل حل نشده تاکنون + آپدیت و توسعه و بهبود، بهترین تجربه رو برای کاربران رقم بزنیم.
->
-> مهم است که اصول Design Thinking و UX رو رعایت کنیم و یک 11 stars experience رقم بزنیم و 10x better باشیم.»
-
-- **اولویت مطلق فنی و محصولی:** همیشه انتخابی را می‌کنیم که برای کاربر **روان‌ترین، سریع‌ترین، باکیفیت‌ترین، دقیق‌ترین، کم‌اشتباه‌ترین و تا جای ممکن بدون اصطکاک (`frictionless`)** نتیجه را بسازد.
-- **مسئله:** سوییچ دستی مداوم بین کیبورد فارسی و انگلیسی روی ویندوز اصطکاک ذهنی و حرکتی تکراری است. دنباله‌ی کلیدهای فیزیکی معمولاً فقط در یکی از دو زبان کلمه‌ی بامعنا می‌سازد؛ در موارد مبهم (معتبر در هر دو زبان مثل `of`/`خب` و `an`/`شد` — جدول کامل در [architecture.md](architecture.md#۲-چالش‌های-ریشه‌ای-فارسی--انگلیسی)) باید با کانتکست و UX محترمانه تصمیم گرفت.
-- **مخاطبان:** کاربران دوزبانه‌ی ویندوز ۱۰/۱۱ (به‌خصوص برنامه‌نویسان، چت‌کنندگان و نویسندگانی که وسط جمله میان فارسی و اصطلاحات فنی انگلیسی جابه‌جا می‌شوند).
+- **Phase 0 (offline core and `akl` sandbox)** and the **Phase 1 core (`engine`, `platform-win`, `akl-tray.exe`, `Auto-Return`, punctuation/parenthesis/guillemet conversion, and the user bug regression archive)** are implemented and verified.
+- Live 8-app QA for Phase 1 is pending manual execution, and Phase 2 and Phase 3 capabilities (neural context models, `Enter Guard`, `EWMA`, and `settings-ui`) remain **`planned`**.
 
 ---
 
-## ۳. اصول Design Thinking و معیار Frictionless-First
+## 2. Core Product Vision (Translated from the Project Owner)
 
-| اصل | ترجمه‌ی عملی |
+> "Let's decompose each existing repository into smaller building blocks.
+> Then, across the combined set of components from all repositories at once, select the best component for each job.
+>
+> Ultimately, by combining the best-selected components from different repositories + solving problems unsolved so far + updating, developing, and refining them, let's deliver the best possible experience for users.
+>
+> It is essential to follow Design Thinking and UX principles, craft an 11-star experience, and be 10x better."
+
+- **Absolute technical and product priority:** Always choose the option that produces the **smoothest, fastest, highest-quality, most accurate, fewest-error, and most `frictionless`** outcome for the user.
+- **Problem:** Repeated manual switching between Persian and English keyboards on Windows creates constant mental and physical friction. A physical key sequence usually forms a meaningful word in only one of the two languages; for ambiguous cases (valid in both languages such as `of`/`خب` and `an`/`شد` — full table in [architecture.md](architecture.md#2-core-persian-english-challenges)), decisions must rely on context and respectful UX.
+- **Target audience:** Bilingual Windows 10/11 users (especially developers, chat users, and writers who frequently switch mid-sentence between Persian and English technical terms).
+
+---
+
+## 3. Design Thinking Principles & Frictionless-First Standard
+
+| Principle | Practical translation |
 | --- | --- |
-| **Empathize (همدلی با کاربر ایرانی)** | کاربر وسط جمله بین فارسی و انگلیسی می‌پرد (مثل «بیا `docker` رو روی `prod` بالا بیاریم»)، گاهی روی `Legacy` است و گاهی `ISIRI 9147`، با نیم‌فاصله و `ی/ک` سر و کار دارد و از اصلاح غلط ناگهانی در کد، رمز و چت متنفر است. |
-| **Frictionless-First** | هر ویژگی، دیالوگ، تنظیم، پاپ‌آپ یا کلید باید اصطکاک کاربر را کم کند: صفر کانفیگ در روز اول، حذف کار دستی تکراری، بدون دیالوگ «آیا به دیکشنری اضافه کنم؟»، محو شدن بی‌صدای پاپ‌آپ با ادامه‌ی تایپ. |
-| **Precision-First** | یک اصلاح اشتباه (False Positive) خیلی مخرب‌تر از یک اصلاح ازدست‌رفته است. در تردید، تخریب نکن؛ صبر کن تا کانتکست روشن شود یا پیشنهاد غیرمزاحم بده. |
-| **Zero Cognitive Load** | کاربر نباید دیگر فکر کند «کیبوردم روی چه زبانی است؟». بدون فوکوس‌دزدی، دیالوگ مزاحم یا تنظیمات پیچیده در شروع کار. |
-| **Reversibility & Trust** | هر اقدام خودکار با یک کلید و حتی پس از چند کلمه قابل برگشت است؛ کاربر مطمئن است هیچ متن خامی از سیستمش خارج نمی‌شود. |
-| **Progressive Disclosure** | در استفاده عادی فقط یک آیکون ظریف در tray؛ امکانات پیشرفته (فیلد تست آفلاین، استثناها، aim picker) بدون شلوغ‌کردن تجربه‌ی پایه در دسترس‌اند. |
-| **Adaptive Respect** | یادگیری خاموش از Undo، پاک‌کردن-و-دوباره‌زدن و سوییچ دستی کاربر، بدون پرسش و لجبازی با او. |
+| **Empathize (with Iranian bilingual users)** | Users jump mid-sentence between Persian and English (e.g., typing `بیا docker رو روی prod بالا بیاریم`), use either `Legacy` or `ISIRI 9147`, deal with ZWNJ and `ی/ک` normalization, and hate sudden false fixes in code, passwords, or chat. |
+| **Frictionless-First** | Every feature, dialog, setting, popup, or key must reduce user friction: zero-config on day one, eliminating repetitive manual work, no "Add to dictionary?" prompts, and silent popup dismissal on continued typing. |
+| **Precision-First** | A wrong correction (False Positive) is far more destructive than a missed correction. When uncertain, never corrupt text; wait for context or offer an unobtrusive suggestion. |
+| **Zero Cognitive Load** | Users should never have to wonder "which language is my keyboard on right now?". Zero focus stealing, zero intrusive dialogs, and zero complex initial setup. |
+| **Reversibility & Trust** | Every automatic action is reversible with a single shortcut even several words later; users can trust that no raw text ever leaves their machine. |
+| **Progressive Disclosure** | Normal operation shows only a subtle tray icon; advanced tools (offline test box, exceptions, aim picker) stay accessible without cluttering the base experience. |
+| **Adaptive Respect** | Silent learning from Undo, erase-and-retype, and manual switches — without nagging prompts or fighting the user. |
 
-### دو شاخص اصلی موفقیت (North-Star Metrics)
+### Two North-Star Success Metrics
 
-موفقیت محصول را با دو معیار عددی مستقیم می‌سنجیم که هر دو باید به **صفر** میل کنند:
+Product success is measured by two direct numerical targets, both driven toward **zero**:
 
-1. **خطاها و اصلاحات ناخواسته ← `0` (`Zero Errors & Zero Regressions`):**
-   - هم اصلاح اشتباه (`False Positive`) و هم اصلاح ازدست‌رفته یا خراب در سناریوهای واقعی باید به صفر برسند.
-   - هر باگی که کاربر گزارش دهد بلافاصله وارد آرشیو تست رگرسیون [data/user_bug_regressions.json](../data/user_bug_regressions.json) می‌شود و الگوهای روزمره‌ی تایپ دوزبانه در [data/typing_scenarios.json](../data/typing_scenarios.json) نگهداری می‌گردند؛ هر دو به‌صورت خودکار در `cargo test` و `akl eval` قفل می‌شوند تا رفع یک ایراد هرگز جای دیگری را خراب نکند.
-2. **کلیدهای اضافه‌ی اصطکاک ← `0` (`Extra Keys → 0`):**
-   - **هر کلیدی از صفحه‌کلید که کاربر اضافه بر حروف واقعی متن خودش فشار دهد، یک واحد اصطکاک است** — شامل تغییر دستی زبان (`Alt+Shift` / `Win+Space`)، کلیدهای کمکی مانند `Tab` (تأیید پاپ‌آپ)، `Shift+Backspace` (`Undo`)، میانبر تبدیل دستی، یا پاک‌کردن و تایپ مجدد.
-   - هدف نهایی این است که کاربر بدون تغییر دستی زبان کیبورد و با حداقل (هدف: `0`) استفاده از دکمه‌های کمکی مانند `Tab` متنش را روان و بی‌وقفه تایپ کند.
+1. **Errors & Unwanted Corrections → `0` (`Zero Errors & Zero Regressions`):**
+   - Both wrong corrections (`False Positive`) and missed or broken corrections in real-world scenarios must approach zero.
+   - Every user-reported bug is immediately recorded in the regression archive [data/user_bug_regressions.json](../data/user_bug_regressions.json), and everyday bilingual typing patterns live in [data/typing_scenarios.json](../data/typing_scenarios.json); both are locked automatically in `cargo test` and `akl eval` so fixing one issue never regresses another.
+2. **Extra Friction Keys → `0` (`Extra Keys → 0`):**
+   - **Every key pressed beyond the actual text characters the user intended to write is one unit of friction** — including manual layout switches (`Alt+Shift` / `Win+Space`), helper keys like `Tab` (popup acceptance), `Shift+Backspace` (`Undo`), manual convert hotkeys, or backspacing to retype.
+   - The ultimate goal is for users to type fluently without manual layout switching and with minimal (target: `0`) helper keys such as `Tab`.
 
-### نردبان تجربه‌ی ۱۱ ستاره
+### 11-Star Experience Ladder
 
-| سطح | تجربه |
+| Level | Experience |
 | --- | --- |
-| **★☆☆ (۳ ستاره — پایه)** | کاربر دستی `Alt+Shift` می‌زند و اگر یادش رفت، متن را پاک و دوباره تایپ می‌کند. |
-| **★★★★★ (۵ ستاره — خوب)** | با کلید میانبر، کلمه‌ی اشتباه تبدیل می‌شود (مثل `HomiKey`). |
-| **★★★★★★★ (۷ ستاره — خیلی خوب)** | تشخیص و اصلاح خودکار روی Space بدون فوکوس‌دزدی، پشتیبانی دو لی‌آوت فارسی، Undo فوری و گارد امن برای کد و رمز. |
-| **★★★★★★★★★★ (۱۰ ستاره — 10x Better)** | فراموش‌کردن `Alt+Shift`: تشخیص میان‌کلمه و اصلاح پس‌رو، `Enter Guard`، کلمه‌ی انگلیسی موقت با برگشت خودکار، حل ابهام دوزبانه با کانتکست، حفظ `Shift`، نیم‌فاصله، غلط املایی و کلمات خط‌تیره‌دار (`API-کلید`). |
-| **★★★★★★★★★★★ (۱۱ ستاره — جادویی)** | صفر کانفیگ، هم‌کوک‌شدن خاموش با سبک تایپ کاربر، تفکیک طبیعی فارسی/انگلیسی/فینگلیش/اصطلاح فنی، عملکرد نامرئی روی همه‌ی اپ‌های ویندوزی در حد میکروثانیه — بدون اینکه هرگز کاربر را غافلگیر یا عصبانی کند. |
+| **★☆☆ (3-Star — Baseline)** | User manually presses `Alt+Shift`, and if they forget, erases and retypes the text. |
+| **★★★★★ (5-Star — Good)** | A manual hotkey converts the mistyped word (like `HomiKey`). |
+| **★★★★★★★ (7-Star — Very Good)** | Automatic detection and fix on Space without focus stealing, dual Persian layout support, instant Undo, and hard safety guards for code and passwords. |
+| **★★★★★★★★★★ (10-Star — 10x Better)** | Forgetting `Alt+Shift` entirely: mid-word detection and back-correction, `Enter Guard`, temporary embedded English words with automatic return, contextual collision disambiguation, preserved `Shift`, ZWNJ, typo tolerance, and hyphenated bilingual compounds (`API-کلید`). |
+| **★★★★★★★★★★★ (11-Star — Magical)** | Zero config, silent adaptation to personal typing style, natural separation of Persian / English / Finglish / tech terms, invisible microsecond-level operation across all Windows apps — without ever surprising or frustrating the user. |
 
-### شاخص امتیازدهی تصمیمات (Decision Rubric)
+### Decision Scoring Rubric
 
 $$\text{Score} = 0.30 \times \text{Impact} + 0.25 \times \text{Precision \& Trust} + 0.20 \times \text{Persian/RTL Fit} + 0.15 \times \text{Latency \& Weight} + 0.10 \times \text{Maintainability \& License}$$
 
-**گیت‌های رد فوری (Hard Veto — صرف‌نظر از امتیاز):**
-- نقض حریم خصوصی (ارسال متن تایپ‌شده به سرور یا لاگ دائم کلیدها/تاریخچه خام تایپ روی دیسک؛ تنها فایل متنی روی دیسک لیست استثناهای قابل ویرایش کاربر است که هرگز شامل رمز یا رشته‌ی پرآنتروپی نمی‌شود).
-- دستکاری پسوردها، API keyها یا پنجره‌های رمزنگاری‌شده.
-- کندی محسوس یا احتمال ازدست‌رفتن کلید در مسیر داغ کیبورد (`WH_KEYBOARD_LL`).
-- تصمیم لایسنسی ناسازگار و ناآگاهانه.
+**Hard Veto Gates (Immediate rejection regardless of score):**
+- Any privacy violation (sending typed text to a server or persisting raw keystrokes/typing history on disk; the only plaintext user file on disk is the user-editable exception list, which never stores passwords or high-entropy strings).
+- Touching passwords, API keys, or password-manager/encrypted windows.
+- Noticeable lag or risk of dropped keys in the hot keyboard hook path (`WH_KEYBOARD_LL`).
+- Any incompatible or unexamined licensing choice.
 
 ---
 
-## ۴. رفتار و قوانین UX برنامه‌ریزی‌شده (`planned`)
+## 4. Planned UX Behavior & Rules (`planned`)
 
-1. **مدل سه‌سطحی مبتنی بر اطمینان (Confidence-Tiered UX):**
-   - **Tier 1 (اطمینان بالا):** اصلاح خودکار و بی‌صدا + تغییر لی‌آوت + Undo پشته‌ای فوری + میکرو-پالس ظریف آیکون tray (`FA / EN`).
-   - **Tier 2 (مبهم — معتبر در هر دو زبان با کانتکست ضعیف):** فعلاً دست نمی‌زند (حداکثر ۲ کلمه / ۲۴ کاراکتر در بافر معلق) و به‌محض مشخص‌شدن کلمه‌ی بعدی **اصلاح پس‌رو (back-correction)** انجام می‌دهد (مثال: `of ` + `sghl` → `خب سلام`؛ `of ` + `course` → دست‌نخورده). در اپ‌های Electron/WebView با پرش چندکلمه‌ای، به پاپ‌آپ `Tab` fallback می‌کند.
-   - **Tier 3 (همچنان مرزی):** پاپ‌آپ ظریف کنار مکان‌نما با `Tab` (TTL ~`3.5s`، خاموش در ترمینال/IDE/Excel؛ با `Esc`، کلیک، تغییر فوکوس یا ادامه‌ی تایپ بی‌صدا محو می‌شود).
-2. **`Enter Guard` در چت‌های دسکتاپ و وب:**
-   - روی `of` + `Enter` یا پیام اشتباه در چت (از جمله `Telegram Web`, `WhatsApp Web`, `Slack Web`, `Discord Web` با کش ناهم‌زمان عنوان پنجره فقط در RAM — [ADR-006](decisions.md#adr-006-in-ram-window-title-check-for-web-chats)، و خاموش‌شدن هوشمند پس از `Ctrl+L`/`Ctrl+F`/`Ctrl+K`) جلوی ارسال تصادفی را می‌گیرد.
-   - روی سلام‌ها و تک‌کلمات مبهم بدون کانتکست فارسی (`hi`، `is`، `do`، `id`) مزاحم نمی‌شود.
-   - فشردن `Tab` اصلاح را اعمال می‌کند ولی پیام **ارسال‌نشده** می‌ماند تا کاربر `Enter` دوم را بزند. هرگز `Enter` کورکورانه replay نمی‌شود.
-3. **کلمه‌ی انگلیسی عمدی وسط جمله‌ی فارسی (`Auto-Return`):**
-   - فقط بعد از **اصلاح خودکار** یک کلمه‌ی انگلیسی وسط جمله‌ی پایه‌ی فارسی، پس از Space لی‌آوت را هوشمندانه به فارسی برمی‌گرداند (مثل «بیا `docker` رو نصب کنیم»).
-   - با **۲ کلمه‌ی انگلیسی پیاپی**، `Enter`، تغییر فوکوس، مکث > `15s` یا **سوییچ دستی `Alt+Shift`** ریست می‌شود.
-4. **بازگشت‌پذیری و یادگیری بی‌صدا:**
-   - `Shift + Backspace`: Undo پشته‌ای کلمه‌به‌کلمه (تا ۸ کلمه اخیر، **اکیداً `LIFO` از انتهای مکان‌نما**؛ با **کلید `Backspace` ساده**، **`Enter`**، جهت‌نماها، `Home`/`End`/`PgUp`/`PgDn`/`Delete`، کلیک، `Ctrl+V`/`Ctrl+Z`/`Ctrl+Backspace`/`Ctrl+A`، تغییر فوکوس، سوییچ دستی یا بستن اپ بلافاصله پاک و `Zeroize` می‌شود).
-   - بافر `back-correction` هم روی **کلید `Backspace` ساده**، **`Enter`**، جهت‌نماها، `Home`/`End`/`PgUp`/`PgDn`/`Delete`، کلیک، `Ctrl+V`/`Z`/`A`/`Backspace`، تغییر فوکوس، مکث > `5s`، پایان جمله یا سوییچ دستی `Alt+Shift` لغو می‌شود.
-   - Undo یا پاک‌کردن (با فیلتر زمان واکنش انسانی تا تصحیح تایپ خودش با رد اصلاح اشتباه نشود!) و دوباره‌زدن یک اصلاح → افزودن به لیست استثناها (با وتوی کامل اسرار و غیرفعال در ترمینال/اپ‌های مستثنا) و تنظیم محافظه‌کارانه‌تر `EWMA` (فاز ۳).
-   - پس از سوییچ دستی `Alt+Shift`، کلمه‌ی بعدی محافظت می‌شود تا سیستم با کاربر نجنگد.
-5. **پروفایل‌های برنامه (Per-App Quirk Profiles)، `pwhint` و UI:**
-   - Password Managers و RDP/VMها: خاموش کامل · نمایشگر امن داخل فیلد پسورد **`pwhint`** (`FA · CAPS` / `EN · CAPS` **بدون خواندن حتی یک کلید**!) · Terminals/IDEs/Spreadsheets: بدون پاپ‌آپ `Tab` و بدون یادگیری خودکار استثنا، گارد فوق‌سختگیرانه · Chat Apps: فعال + `Enter Guard` + مدیریت BiDi · بازی‌های تمام‌صفحه: مکث خودکار + لیست `recentExe` (۶ اپ اخیر) در tray برای استثناگذاری پس از خروج.
-   - اختیاری در فاز ۳: **`CapsKey` Language Peek** (تپ `CapsLock` = تغییر زبان، نگه‌داشتن = CapsLock واقعی، تایپ ۲+ کلید حین نگه‌داشتن = برگشت موقت).
-   - تنظیمات در پروسه‌ی جدا با تم Windows 11 و RTL فارسی (`Vazirmatn`): مدیریت کامل لیست استثناها (**دیدن / افزودن / ویرایش / حذف**)، فیلد تست آفلاین، aim picker استثنای پنجره، آمار محلی بدون متن خام.
+1. **Confidence-Tiered 3-Level UX:**
+   - **Tier 1 (High confidence):** Silent auto-fix + OS layout switch + instant stacked Undo + subtle tray icon micro-pulse (`FA / EN`).
+   - **Tier 2 (Ambiguous — valid in both languages with weak context):** Leave untouched for now (at most 2 words / 24 chars in the defer buffer) and perform **back-correction** as soon as the following word clarifies the language (e.g., `of ` + `sghl` → `خب سلام`; `of ` + `course` → left untouched). In Electron/WebView apps where multi-word cursor jumps are unsafe, fall back to the `Tab` popup.
+   - **Tier 3 (Still borderline):** Subtle caret-anchored `Tab` popup (TTL ~`3.5 s`, disabled in terminals/IDEs/Excel; dismissed silently on `Esc`, click, focus change, or continued typing).
+2. **`Enter Guard` in Desktop & Web Chats:**
+   - On `of` + `Enter` (with prior Persian context) or a mistyped chat message (including `Telegram Web`, `WhatsApp Web`, `Slack Web`, and `Discord Web` via an async RAM-only window-title cache — [ADR-006](decisions.md#adr-006-in-ram-window-title-check-for-web-chats), with smart suppression after `Ctrl+L`/`Ctrl+F`/`Ctrl+K`), prevents accidental sending of gibberish.
+   - Does not interrupt standalone ambiguous greetings/words without prior Persian context (`hi`, `is`, `do`, `id`).
+   - Pressing `Tab` applies the fix while keeping the message **unsent** until the user presses a second `Enter`. Never blindly replays `Enter`.
+3. **Intentional English Word Inside a Persian Sentence (`Auto-Return`):**
+   - After an **automatic fix** of a single embedded English word inside a Persian base sentence, smartly keeps/returns the Persian layout after Space (e.g., `بیا docker رو نصب کنیم`).
+   - Resets on **2 consecutive English words**, `Enter`, focus change, pause `> 15 s`, or a **manual `Alt+Shift` switch**.
+4. **Reversibility & Silent Learning:**
+   - `Shift + Backspace`: Word-by-word stacked Undo (up to 8 recent words, **strictly `LIFO` from caret end**; cleared and `Zeroize`d immediately on **plain `Backspace`**, **`Enter`**, arrows, `Home`/`End`/`PgUp`/`PgDn`/`Delete`, mouse click, `Ctrl+V`/`Ctrl+Z`/`Ctrl+Backspace`/`Ctrl+A`, focus change, manual switch, or app close).
+   - The `back-correction` defer buffer is likewise canceled on **plain `Backspace`**, **`Enter`**, arrows, `Home`/`End`/`PgUp`/`PgDn`/`Delete`, click, `Ctrl+V`/`Z`/`A`/`Backspace`, focus change, pause `> 5 s`, sentence end, or manual `Alt+Shift`.
+   - Undo or erase-and-retype (with a human reaction-time filter so self-corrected typos are not mistaken for rejected fixes) → adds to the exception list (subject to hard secret veto and disabled in terminals/excluded apps) and adjusts `EWMA` more conservatively (Phase 3).
+   - After a manual `Alt+Shift`, the next word is protected so the tool never fights the user.
+5. **Per-App Quirk Profiles, `pwhint`, and UI:**
+   - Password managers and RDP/VMs: completely disabled · Safe indicator inside password fields **`pwhint`** (`FA · CAPS` / `EN · CAPS` **without reading even a single keystroke**) · Terminals/IDEs/Spreadsheets: no `Tab` popup, no automatic exception learning, strict guards · Chat apps: enabled + `Enter Guard` + BiDi handling · Fullscreen games: automatic pause + `recentExe` (last 6 apps) in the tray menu for post-exit exclusion.
+   - Optional in Phase 3: **`CapsKey` Language Peek** (tap `CapsLock` = switch language, hold = real CapsLock, type 2+ keys while holding = temporary switch back).
+   - Settings in a separate crash-isolated process with Windows 11 styling and Persian RTL (`Vazirmatn`): full exception-list management (**view / add / edit / delete**), offline test box, window-exclusion aim picker, and local stats without raw text.
 
-### کلیدهای میانبر پیش‌فرض (`planned`, همگی قابل تغییر)
+### Default Keyboard Shortcuts (`planned`, all user-configurable)
 
-- **`Shift + Backspace`:** Undo پشته‌ای (تا ۸ کلمه عقب)
-- **`Ctrl + Shift + Space` و `Pause`:** تبدیل دستی متن انتخاب‌شده (یا آخرین کلمه)
-- **`Ctrl + Alt + P`:** مکث / فعال‌سازی سریع کل برنامه
+- **`Shift + Backspace`:** Stacked Undo (up to 8 words back)
+- **`Ctrl + Shift + Space` and `Pause`:** Manual conversion of selected text (or last word)
+- **`Ctrl + Alt + P`:** Quick Pause / Resume toggle
 
 ---
 
-## ۵. اهداف، محدودیت‌ها و ضد-اهداف
+## 5. Goals, Constraints & Anti-Goals
 
-- **اهداف کلیدی:** ویندوز **۱۰ (`1607+`) و ۱۱**، پشتیبانی یکپارچه‌ی `ISIRI 9147` و `Legacy` (شامل `ZWNJ` با `Shift+Space` روی `Standard` و `Ctrl+Shift+2` روی `Legacy`)، حل برخوردها با کانتکست، کد-سوییچینگ فارسی‌انگلیسی، صفر FP روی کد/URL/ایمیل/مسیر/رمز/فینگلیش، تصمیم **ترد Hook `≤ 6.5 µs` (با کنترل `p99`)**، استنتاج عصبی **روی Worker `< 1 ms`**، ۱۰۰٪ آفلاین و بدون تلِمتری.
-- **خارج از محدوده (Non-Goals):** زبان‌های دیگر در فازهای ۱–۳، مک و لینوکس در MVP، تبدیل متقابل `Legacy ⇄ Standard` در v1، تبدیل خودکار فینگلیش، تبدیل خودکار ارقام `123` به `۱۲۳` (فقط opt-in).
-- **ضد-اهداف (Anti-Goals):** وابستگی به اینترنت/LLM ابری برای کار روزمره، تلِمتری پنهان یا لاگ خام تایپ، تبدیل‌شدن به ابزار شلوغ با قابلیت‌های نامرتبط (مثل Reminder)، اصلاح خشنِ کلمات کوتاه مبهم در نبود کانتکست.
+- **Core goals:** Windows **10 (`1607+`) and 11**, unified `ISIRI 9147` and `Legacy` support (including `ZWNJ` via `Shift+Space` on `Standard` and `Ctrl+Shift+2` on `Legacy`), contextual collision resolution, Persian-English code-switching, zero FP on code/URLs/emails/paths/secrets/Finglish, **Hook thread decision `≤ 6.5 µs` (with `p99` control)**, neural inference **on worker `< 1 ms`**, 100% offline with zero telemetry.
+- **Non-Goals:** Other languages in Phases 1–3, macOS/Linux in MVP, mutual `Legacy ⇄ Standard` conversion in v1, automatic Finglish conversion, automatic conversion of ASCII digits `123` to `۱۲۳` (opt-in only).
+- **Anti-Goals:** Internet/cloud LLM dependency for everyday typing, hidden telemetry or raw keystroke logging, feature bloat unrelated to typing (e.g., reminders), aggressive rewriting of short ambiguous words without context.
