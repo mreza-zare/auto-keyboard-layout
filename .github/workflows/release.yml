@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build, Verify & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml workspace version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $expectedVersion = $tag.TrimStart('v')
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch ('version\s*=\s*"' + [regex]::Escape($expectedVersion) + '"')) {
+            throw "Tag $tag does not match workspace version in Cargo.toml"
+          }
+          Write-Host "Verified tag $tag matches Cargo.toml version $expectedVersion"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full Rust test suite (release)
+        shell: pwsh
+        run: cargo test --workspace --release
+
+      - name: Run offline evaluation gate
+        shell: pwsh
+        run: cargo run --release -p akl-cli -- eval
+
+      - name: Run Python model pipeline tests
+        shell: pwsh
+        run: python -m unittest model/test_pipeline.py -v
+
+      - name: Build release binary (akl-tray.exe)
+        shell: pwsh
+        run: cargo build --release -p app-tray
+
+      - name: Package portable Windows ZIP and SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $bundleName = "auto-keyboard-layout-$tag-windows-x86_64"
+          $distDir = Join-Path $PWD "dist"
+          $stageDir = Join-Path $distDir $bundleName
+          $dataDst = Join-Path $stageDir "data"
+
+          New-Item -ItemType Directory -Force -Path $dataDst | Out-Null
+
+          # Code binary and root license/notice files (MIT OR Apache-2.0)
+          Copy-Item "target\release\akl-tray.exe" $stageDir
+          Copy-Item "LICENSE-MIT" $stageDir
+          Copy-Item "LICENSE-APACHE" $stageDir
+          Copy-Item "THIRD_PARTY_NOTICES.md" $stageDir
+
+          # External runtime data files (CC BY-SA 4.0 FSTs strictly separated + MIT supplements)
+          $runtimeData = @(
+            "data\en.fst",
+            "data\fa.fst",
+            "data\en_tech_supplement.tsv",
+            "data\fa_modern_supplement.tsv",
+            "data\bip39_en.txt",
+            "data\LICENSE-DATA.md"
+          )
+          foreach ($f in $runtimeData) {
+            if (-not (Test-Path $f)) { throw "Missing required runtime data file: $f" }
+            Copy-Item $f $dataDst
+          }
+
+          $zipPath = Join-Path $distDir "$bundleName.zip"
+          Compress-Archive -Path $stageDir -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          $sumLine = "$hash  $bundleName.zip"
+          Set-Content -Path (Join-Path $distDir "SHA256SUMS.txt") -Value $sumLine -Encoding ascii
+          Write-Host "Packaged: $sumLine"
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $lines = Get-Content CHANGELOG.md
+          $startHeader = "## [$ver]"
+          $inSection = $false
+          $body = New-Object System.Collections.Generic.List[string]
+          foreach ($line in $lines) {
+            if ($line.StartsWith($startHeader)) {
+              $inSection = $true
+              continue
+            }
+            if ($inSection -and $line.StartsWith("## [")) {
+              break
+            }
+            if ($inSection) {
+              $body.Add($line)
+            }
+          }
+          if ($body.Count -eq 0) {
+            $body.Add("Release $tag of auto-keyboard-layout (Windows x86_64 portable).")
+          }
+          $notes = @(
+            "### Quick Start (Portable Windows x86_64)",
+            "1. Download ``auto-keyboard-layout-$tag-windows-x86_64.zip`` and verify its checksum against ``SHA256SUMS.txt``.",
+            "2. Extract the archive and double-click ``akl-tray.exe`` (all runtime data files sit alongside the executable in ``data\``).",
+            "3. Ensure at least one Windows Persian keyboard layout (``ISIRI 9147 Standard`` or ``Persian Legacy``) is installed.",
+            "",
+            "---",
+            ""
+          ) + $body
+          Set-Content -Path (Join-Path $PWD "dist\release-notes.md") -Value ($notes -join "`n") -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zipPath = "dist\auto-keyboard-layout-$tag-windows-x86_64.zip"
+          $sumsPath = "dist\SHA256SUMS.txt"
+          $notesPath = "dist\release-notes.md"
+          gh release create $tag $zipPath $sumsPath `
+            --title "auto-keyboard-layout $tag" `
+            --notes-file $notesPath

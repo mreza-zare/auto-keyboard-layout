@@ -90,9 +90,9 @@ cargo build --release -p app-tray
 
 سه معیار جداگانه وجود دارند و نباید با هم اشتباه گرفته شوند:
 
-1. **`KeyGate::evaluate` (در `crates/platform-win`):** فقط تصمیم lock-free اتمی روی رویداد خام (`avg = 0.074 µs`, `p99 = 0.100 µs` در `200,000` تکرار Release؛ سقف `≤ 6.5 µs`). شامل سربار OS hook dispatch، `GetTickCount64()`، `try_send` به کانال، و `CallNextHookEx` نیست.
+1. **`KeyGate::evaluate` (در `crates/platform-win`):** فقط تصمیم lock-free اتمی روی رویداد خام (`avg = 0.068 µs`, `p99 = 0.100 µs` در `200,000` تکرار Release؛ سقف `≤ 6.5 µs`). شامل سربار OS hook dispatch، `GetTickCount64()`، `try_send` به کانال، و `CallNextHookEx` نیست.
 2. **Callback کامل `WH_KEYBOARD_LL`:** شامل `KeyGate::evaluate` به‌علاوه‌ی سربار ویندوز، خواندن `KBDLLHOOKSTRUCT`، `GetTickCount64()`، ارسال non-blocking روی `crossbeam_channel` و فراخوانی `CallNextHookEx`. هیچ I/O، UIA، `GetWindowTextW`، قفل `Mutex` یا تخصیص حافظه در آن وجود ندارد.
-3. **`akl bench --iters 200000` (آفلاین):** پایپ‌لاین تشخیص کلمه (`Detector::detect_events`: decode + normalizer + hard guards + lookup FST + supplement) روی ترد کارگر (`avg = 1.760 µs`, `p50 = 1.700 µs`, `p95 = 2.900 µs`, `p99 = 3.300 µs`؛ سقف `avg ≤ 6.5 µs` و `p99 ≤ 20.0 µs`).
+3. **`akl bench --iters 200000` (آفلاین):** پایپ‌لاین تشخیص کلمه (`Detector::detect_events`: decode + normalizer + hard guards + lookup FST + supplement) روی ترد کارگر (`avg = 1.492 µs`, `p50 = 1.200 µs`, `p95 = 2.900 µs`, `p99 = 4.000 µs`؛ سقف `avg ≤ 6.5 µs` و `p99 ≤ 20.0 µs`).
 
 ---
 

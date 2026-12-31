@@ -8,7 +8,8 @@
 
 | سند | وضعیت | چه زمانی بخوانیم | مسئولیت واحد |
 | --- | :---: | --- | --- |
-| [README.md](../README.md) | `current` | اولین نگاه | معرفی کوتاه، وضعیت فعلی و لینک به همین نقشه |
+| [README.md](../README.md) | `current` | اولین نگاه | معرفی کوتاه، وضعیت فعلی، نصب پرتابل و لینک به همین نقشه |
+| [CHANGELOG.md](../CHANGELOG.md) | `current` | بررسی انتشارها و تغییرات | تاریخچه‌ی رسمی نسخه‌ها (`v0.1.0` و بعدتر) |
 | [AGENTS.md](../AGENTS.md) | `current` | قبل از هر کار ایجنتی | قواعد نگهداری مستندات، خط قرمزهای لایسنس و بودجه‌ی تاخیر |
 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | `current` | بررسی لایسنس و ارجاعات | متن لایسنس MIT `HomiKey`، مراجع `MIT/Apache-2.0` و یادداشت clean-room `GPL-3.0` |
 | [data/LICENSE-DATA.md](../data/LICENSE-DATA.md) | `current` | کار با فایل‌های دیکشنری و مدل | مستندات `CC BY-SA 4.0` دیتای `FrequencyWords`/OpenSubtitles و ممنوعیت `include_bytes!` |
