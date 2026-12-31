@@ -1,4 +1,7 @@
-use crate::safety::{classify_process_and_window, FocusSafetyState, RecentExeRing};
+use crate::safety::{
+    classify_process_and_window, is_chromium_window_class, is_terminal_window_class,
+    FocusSafetyState, RecentExeRing,
+};
 use crate::uia::UiaWorkerHandle;
 use crossbeam_channel::bounded;
 use core::ffi::c_void;
@@ -17,11 +20,11 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW,
+    DispatchMessageW, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+    GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW,
     PostThreadMessageW, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_FOCUS,
-    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, MSG, OBJID_CLIENT, OBJID_WINDOW,
-    PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER,
+    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, MSG, OBJID_CLIENT,
+    OBJID_WINDOW, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER,
 };
 
 const MAX_TITLE_UTF16: usize = 512;
@@ -268,9 +271,41 @@ fn clear_thread_ctx() {
 #[inline]
 fn effective_class<'a>(fg_class: &'a str, focus_class: &'a str) -> &'a str {
     if fg_class == "#32770" {
-        fg_class
+        return fg_class;
+    }
+    if focus_class.is_empty() {
+        return fg_class;
+    }
+    if is_terminal_window_class(focus_class) || focus_class.eq_ignore_ascii_case("RichEditD2DPT") {
+        return focus_class;
+    }
+    // Preserve Chromium/Electron top-level class when focus lands on an internal child helper
+    // HWND (e.g. `Intermediate D3D Window` or `LegacyRenderWidgetHostHWND`) so Electron apps
+    // never degrade back to `AppKind::Standard`.
+    if is_chromium_window_class(fg_class) && !is_chromium_window_class(focus_class) {
+        return fg_class;
+    }
+    focus_class
+}
+
+fn query_focused_child_hwnd(hwnd_fg: isize) -> isize {
+    if hwnd_fg == 0 {
+        return 0;
+    }
+    // SAFETY: `GetWindowThreadProcessId` validates `hwnd_fg`.
+    let tid = unsafe { GetWindowThreadProcessId(hwnd_from_isize(hwnd_fg), None) };
+    if tid == 0 {
+        return 0;
+    }
+    let mut gti = GUITHREADINFO {
+        cbSize: core::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `cbSize` is initialized and `gti` is valid writable stack memory.
+    if unsafe { GetGUIThreadInfo(tid, &mut gti) }.is_ok() && !gti.hwndFocus.0.is_null() {
+        gti.hwndFocus.0 as isize
     } else {
-        focus_class
+        0
     }
 }
 
@@ -321,19 +356,27 @@ unsafe extern "system" fn win_event_proc(
 
 fn handle_foreground(ctx: &mut WinEventCtx, hwnd_fg: isize) {
     ctx.fg_hwnd = hwnd_fg;
+    let focus_hwnd = query_focused_child_hwnd(hwnd_fg);
+    let check_hwnd = if focus_hwnd != 0 { focus_hwnd } else { hwnd_fg };
     let generation = ctx.safety.mark_pending_focus_change();
-    ctx.uia.request_check(hwnd_fg, generation);
+    ctx.uia.request_check(check_hwnd, generation);
 
     let exe_lower = query_exe_lower(hwnd_fg);
-    let class_name = query_class_name(hwnd_fg);
+    let fg_class = query_class_name(hwnd_fg);
+    let focus_class = if focus_hwnd != 0 && focus_hwnd != hwnd_fg {
+        query_class_name(focus_hwnd)
+    } else {
+        fg_class.clone()
+    };
+    let class_name = effective_class(&fg_class, &focus_class).to_owned();
     let title_in_ram = query_title_in_ram(hwnd_fg);
     let is_fullscreen_game = query_is_fullscreen_game();
     let profile = classify_with_ctx(ctx, &exe_lower, &class_name, &title_in_ram, is_fullscreen_game);
 
     ctx.last_exe_lower = exe_lower.clone();
-    ctx.last_fg_class = class_name.clone();
-    ctx.last_focus_hwnd = hwnd_fg;
-    ctx.last_focus_class = class_name.clone();
+    ctx.last_fg_class = fg_class;
+    ctx.last_focus_hwnd = check_hwnd;
+    ctx.last_focus_class = focus_class;
 
     if let Ok(mut ring) = ctx.recent_exes.write() {
         ring.record(&exe_lower, &profile);
@@ -569,6 +612,16 @@ mod tests {
             effective_class("Chrome_WidgetWin_1", "xterm-helper-textarea"),
             "xterm-helper-textarea"
         );
+        // Electron/Chromium internal helper child windows must NOT drop the Chromium class.
+        assert_eq!(
+            effective_class("Chrome_WidgetWin_1", "Intermediate D3D Window"),
+            "Chrome_WidgetWin_1"
+        );
+        assert_eq!(
+            effective_class("Chrome_WidgetWin_1", "LegacyRenderWidgetHostHWND"),
+            "Chrome_WidgetWin_1"
+        );
+        assert_eq!(effective_class("Olk Host", "Chrome_WidgetWin_1"), "Chrome_WidgetWin_1");
     }
 
     #[test]

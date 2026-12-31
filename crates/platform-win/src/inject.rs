@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
     VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_UP,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, SendMessageTimeoutW, SMTO_ABORTIFHUNG};
 use zeroize::Zeroize;
 
 pub const OWN_KEY_TAG: usize = 0x414B_4C01;
@@ -583,6 +583,69 @@ enum EmOutcome {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EmGetSelCheck {
+    Ready,
+    Unsupported,
+    Failed,
+}
+
+/// Returns `true` ONLY for classic Win32 `Edit` / `RichEdit` control classes that reliably
+/// implement cross-process `EM_GETSEL` + `EM_SETSEL` + `EM_REPLACESEL`. Explicitly excludes
+/// `RichEditD2DPT` (Win11 Notepad), Chromium/Electron (`Chrome_WidgetWin_*`), Qt, Mozilla,
+/// Scintilla, WPF, and other custom frameworks so foreign windows fall through cleanly to
+/// `SendInput`.
+pub fn is_win32_edit_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("Edit")
+        || class_name.eq_ignore_ascii_case("RichEdit")
+        || class_name.eq_ignore_ascii_case("RichEdit20A")
+        || class_name.eq_ignore_ascii_case("RichEdit20W")
+        || class_name.eq_ignore_ascii_case("RICHEDIT50W")
+        || class_name.eq_ignore_ascii_case("RICHEDIT60W")
+}
+
+/// Evaluates an `EM_GETSEL` result before any mutation (`EM_SETSEL` / `EM_REPLACESEL`).
+/// - Active non-empty user selection (`sel_start != sel_end`) aborts (`Failed`) to avoid
+///   clobbering selected text.
+/// - Collapsed caret behind `utf16_len` (e.g. `(0, 0)` on a non-Edit control or an in-flight
+///   `Space` that has not yet reached the target UI queue) returns `Unsupported` so the caller
+///   falls back cleanly to `SendInput` without dropping the replacement.
+#[inline]
+pub(crate) fn classify_em_getsel_outcome(
+    sel_start: u32,
+    sel_end: u32,
+    utf16_len: usize,
+) -> EmGetSelCheck {
+    if sel_start != sel_end {
+        return EmGetSelCheck::Failed;
+    }
+    if (sel_end as usize) < utf16_len {
+        return EmGetSelCheck::Unsupported;
+    }
+    EmGetSelCheck::Ready
+}
+
+fn hwnd_is_win32_edit(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    // SAFETY: `GetClassNameW` writes at most `buf.len()` UTF-16 code units into `buf`.
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 || (len as usize) >= buf.len() {
+        return false;
+    }
+    let mut ascii = [0u8; 64];
+    let slice = &buf[..len as usize];
+    for (dst, &unit) in ascii.iter_mut().zip(slice.iter()) {
+        if unit > 0x7F {
+            return false;
+        }
+        *dst = unit as u8;
+    }
+    let Ok(class_name) = core::str::from_utf8(&ascii[..slice.len()]) else {
+        return false;
+    };
+    is_win32_edit_class(class_name)
+}
+
 fn try_em_replace(
     hwnd_focus: isize,
     span: DeleteSpan,
@@ -590,6 +653,10 @@ fn try_em_replace(
     trailing_space: bool,
 ) -> EmOutcome {
     let hwnd = HWND(hwnd_focus as *mut c_void);
+    if !hwnd_is_win32_edit(hwnd) {
+        return EmOutcome::Unsupported;
+    }
+
     let mut sel_start: u32 = 0;
     let mut sel_end: u32 = 0;
     let mut msg_result: usize = 0;
@@ -610,12 +677,10 @@ fn try_em_replace(
     if ok.0 == 0 {
         return EmOutcome::Unsupported;
     }
-    // Non-Edit controls may echo success with (0, 0) while we expect typed text behind caret.
-    if sel_start == 0 && sel_end == 0 && span.utf16_len > 0 {
-        return EmOutcome::Unsupported;
-    }
-    if sel_start != sel_end || (sel_end as usize) < span.utf16_len {
-        return EmOutcome::Failed;
+    match classify_em_getsel_outcome(sel_start, sel_end, span.utf16_len) {
+        EmGetSelCheck::Ready => {}
+        EmGetSelCheck::Unsupported => return EmOutcome::Unsupported,
+        EmGetSelCheck::Failed => return EmOutcome::Failed,
     }
 
     let replace_start = sel_end - span.utf16_len as u32;
@@ -1327,5 +1392,49 @@ mod tests {
             };
             assert_eq!(b.delay_after_ms, expected_delay);
         }
+    }
+
+    #[test]
+    fn test_em_replace_gates_to_classic_win32_edit_classes_and_handles_getsel_races() {
+        for edit_cls in [
+            "Edit",
+            "EDIT",
+            "RichEdit",
+            "RichEdit20A",
+            "RichEdit20W",
+            "RICHEDIT50W",
+            "RICHEDIT60W",
+        ] {
+            assert!(
+                is_win32_edit_class(edit_cls),
+                "expected {edit_cls} to allow EM_REPLACESEL"
+            );
+        }
+
+        for foreign_cls in [
+            "RichEditD2DPT",
+            "Chrome_WidgetWin_1",
+            "Chrome_WidgetWin_0",
+            "Chrome_RenderWidgetHostHWND",
+            "MozillaWindowClass",
+            "Qt5152QWindowIcon",
+            "Scintilla",
+            "",
+        ] {
+            assert!(
+                !is_win32_edit_class(foreign_cls),
+                "expected {foreign_cls} to bypass EM_REPLACESEL and use SendInput"
+            );
+        }
+
+        // Pre-mutation EM_GETSEL checks:
+        assert_eq!(classify_em_getsel_outcome(0, 0, 5), EmGetSelCheck::Unsupported);
+        // In-flight Space not yet processed by target Edit control -> safe SendInput fallback.
+        assert_eq!(classify_em_getsel_outcome(4, 4, 5), EmGetSelCheck::Unsupported);
+        // Active user selection -> abort to avoid clobbering selected text.
+        assert_eq!(classify_em_getsel_outcome(2, 5, 3), EmGetSelCheck::Failed);
+        // Valid collapsed caret with sufficient preceding text -> ready for EM_REPLACESEL.
+        assert_eq!(classify_em_getsel_outcome(5, 5, 5), EmGetSelCheck::Ready);
+        assert_eq!(classify_em_getsel_outcome(12, 12, 5), EmGetSelCheck::Ready);
     }
 }

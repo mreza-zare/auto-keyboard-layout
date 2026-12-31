@@ -16,6 +16,7 @@ const SHELL_OR_SELF_EXES: &[&str] = &[
 ];
 
 const HARD_EXCLUDE_PATTERNS: &[&str] = &[
+    // Password managers, authenticators, and crypto wallets.
     "keepass",
     "keepassxc",
     "1password",
@@ -24,18 +25,47 @@ const HARD_EXCLUDE_PATTERNS: &[&str] = &[
     "dashlane",
     "enpass",
     "protonpass",
+    "nordpass",
+    "roboform",
+    "keeper",
+    "vaultwarden",
+    "buttercup",
+    "authy",
+    "exodus",
+    "electrum",
+    "ledger",
+    "trezor",
+    // Remote desktop, VNC, VMs, screen-sharing, and device mirroring.
     "mstsc",
     "msrdc",
     "vmware",
     "virtualbox",
+    "vmconnect",
+    "qemu",
     "anydesk",
     "teamviewer",
     "rustdesk",
     "parsec",
+    "vncviewer",
+    "tvnviewer",
+    "tightvnc",
+    "realvnc",
+    "ultravnc",
+    "nomachine",
+    "nxplayer",
+    "moonlight",
+    "splashtop",
+    "ammyy",
+    "supremo",
+    "scrcpy",
+    "wfica32",
+    "citrix",
 ];
 
 const TERMINAL_OR_IDE_EXES: &[&str] = &[
+    // Terminals, shells, and SSH clients.
     "wt.exe",
+    "windowsterminal.exe",
     "cmd.exe",
     "powershell.exe",
     "pwsh.exe",
@@ -43,11 +73,90 @@ const TERMINAL_OR_IDE_EXES: &[&str] = &[
     "mintty.exe",
     "alacritty.exe",
     "wezterm-gui.exe",
+    "hyper.exe",
+    "tabby.exe",
+    "kitty.exe",
+    "rio.exe",
+    "ghostty.exe",
+    "putty.exe",
+    "mobaxterm.exe",
+    "securecrt.exe",
+    "xshell.exe",
+    "termius.exe",
+    "bash.exe",
+    "wsl.exe",
+    "ubuntu.exe",
+    "git-bash.exe",
+    "cmder.exe",
+    "conemu.exe",
+    "conemu64.exe",
+    // Dedicated code IDEs and modal editors.
     "code.exe",
+    "code-insiders.exe",
     "devenv.exe",
+    "idea64.exe",
+    "pycharm64.exe",
+    "webstorm64.exe",
+    "clion64.exe",
+    "rustrover64.exe",
+    "goland64.exe",
+    "rider64.exe",
+    "phpstorm64.exe",
+    "datagrip64.exe",
+    "studio64.exe",
+    "eclipse.exe",
+    "sublime_text.exe",
+    "nvim-qt.exe",
+    "gvim.exe",
+    "emacs.exe",
+    "zed.exe",
 ];
 
-const CHROMIUM_EXES: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "obsidian.exe"];
+const CHROMIUM_EXES: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "opera_gx.exe",
+    "arc.exe",
+    "chromium.exe",
+    "thorium.exe",
+    "obsidian.exe",
+];
+
+const GECKO_BROWSER_EXES: &[&str] = &[
+    "firefox.exe",
+    "librewolf.exe",
+    "waterfox.exe",
+    "zen.exe",
+    "floorp.exe",
+    "mullvadbrowser.exe",
+    "thunderbird.exe",
+];
+
+const WEBVIEW2_OR_ELECTRON_EXES: &[&str] = &[
+    "antigravity.exe",
+    "olk.exe",
+    "ms-teams.exe",
+    "teams.exe",
+    "notion.exe",
+    "figma.exe",
+    "claude.exe",
+    "chatgpt.exe",
+    "postman.exe",
+    "linear.exe",
+    "spotify.exe",
+];
+
+const OFFICE_WORD_EXES: &[&str] = &[
+    "winword.exe",
+    "outlook.exe",
+    "powerpnt.exe",
+    "onenote.exe",
+];
+
+const SPREADSHEET_EXES: &[&str] = &["excel.exe", "scalc.exe"];
 
 const CHAT_EXES: &[&str] = &[
     "telegram.exe",
@@ -55,7 +164,15 @@ const CHAT_EXES: &[&str] = &[
     "whatsapp.root.exe",
     "discord.exe",
     "slack.exe",
+    "bale.exe",
+    "eitaa.exe",
+    "rubika.exe",
+    "soroush.exe",
+    "viber.exe",
+    "signal.exe",
 ];
+
+const CHROMIUM_CHAT_EXES: &[&str] = &["discord.exe", "slack.exe", "signal.exe"];
 
 #[inline]
 fn exe_basename(exe: &str) -> &str {
@@ -115,14 +232,64 @@ fn matches_extra_excluded(exe_base_lower: &str, extra_excluded: &[String]) -> bo
     })
 }
 
-/// In-RAM detection of Google Docs / Sheets / Slides tabs inside Chromium browsers
-/// (zero storage or logging of window titles).
+/// In-RAM detection of canvas / heavy virtualized web editors inside Chromium or Gecko browsers
+/// (Google Docs / Sheets / Slides in EN or FA UI, Microsoft Office Online, Canva, Figma, Miro,
+/// Excalidraw). Zero storage or logging of window titles.
 #[inline]
-pub fn is_google_docs_title(title_clean: &str) -> bool {
+pub fn is_slow_web_editor_title(title_clean: &str) -> bool {
     let lower = title_clean.to_ascii_lowercase();
     lower.contains("google docs")
         || lower.contains("google sheets")
         || lower.contains("google slides")
+        || title_clean.contains("اسناد Google")
+        || title_clean.contains("کاربرگ‌های Google")
+        || title_clean.contains("اسلایدهای Google")
+        || title_clean.contains("گوگل داکس")
+        || lower.contains(".docx")
+        || lower.contains(".pptx")
+        || lower.contains("microsoft word")
+        || lower.contains("powerpoint")
+        || lower.contains("onenote")
+        || lower.contains(" - canva")
+        || lower.contains(" – figma")
+        || lower.contains(" - figma")
+        || lower.contains(" - miro")
+        || lower.contains("excalidraw")
+}
+
+/// Backward-compatible alias for `is_slow_web_editor_title`.
+#[inline]
+pub fn is_google_docs_title(title_clean: &str) -> bool {
+    is_slow_web_editor_title(title_clean)
+}
+
+/// Returns `true` for Chromium / Electron / CEF / WebView2 window classes (`Chrome_WidgetWin_*`
+/// and `Chrome_RenderWidgetHostHWND`).
+#[inline]
+pub fn is_chromium_window_class(class_name: &str) -> bool {
+    const PREFIX: &str = "chrome_widgetwin_";
+    let is_widget_win = class_name.len() >= PREFIX.len()
+        && class_name
+            .get(..PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX));
+    is_widget_win || class_name.eq_ignore_ascii_case("Chrome_RenderWidgetHostHWND")
+}
+
+/// Returns `true` for Gecko / Firefox / Zen / Thunderbird window classes.
+#[inline]
+pub fn is_gecko_window_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("MozillaWindowClass")
+}
+
+/// Returns `true` for known terminal / console window classes.
+#[inline]
+pub fn is_terminal_window_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("xterm-helper-textarea")
+        || class_name.eq_ignore_ascii_case("ConsoleWindowClass")
+        || class_name.eq_ignore_ascii_case("CASCADIA_HOSTING_WINDOW_CLASS")
+        || class_name.eq_ignore_ascii_case("mintty")
+        || class_name.eq_ignore_ascii_case("PuTTY")
+        || class_name.eq_ignore_ascii_case("VirtualConsoleClass")
 }
 
 /// Classifies a foreground/focused process and window into an `AppProfile`.
@@ -152,13 +319,11 @@ pub fn classify_process_and_window(
         return AppProfile::for_kind(AppKind::FileDialog);
     }
 
-    if class_name.eq_ignore_ascii_case("xterm-helper-textarea")
-        || TERMINAL_OR_IDE_EXES.iter().any(|t| exe == *t)
-    {
+    if is_terminal_window_class(class_name) || TERMINAL_OR_IDE_EXES.iter().any(|t| exe == *t) {
         return AppProfile::for_kind(AppKind::TerminalOrIde);
     }
 
-    if exe == "excel.exe" {
+    if SPREADSHEET_EXES.iter().any(|s| exe == *s) {
         return AppProfile::for_kind(AppKind::Spreadsheet);
     }
 
@@ -167,18 +332,35 @@ pub fn classify_process_and_window(
     }
 
     if CHROMIUM_EXES.iter().any(|c| exe == *c) {
-        if is_google_docs_title(title_clean) {
+        if is_slow_web_editor_title(title_clean) {
             return AppProfile::google_docs();
         }
         return AppProfile::for_kind(AppKind::Chromium);
     }
 
-    if exe == "winword.exe" {
+    if GECKO_BROWSER_EXES.iter().any(|g| exe == *g) || is_gecko_window_class(class_name) {
+        if is_slow_web_editor_title(title_clean) {
+            return AppProfile::google_docs();
+        }
+        return AppProfile::gecko();
+    }
+
+    if OFFICE_WORD_EXES.iter().any(|o| exe == *o) {
         return AppProfile::for_kind(AppKind::Word);
     }
 
     if CHAT_EXES.iter().any(|c| exe == *c) {
+        if CHROMIUM_CHAT_EXES.iter().any(|c| exe == *c) || is_chromium_window_class(class_name) {
+            return AppProfile::chat_chromium();
+        }
         return AppProfile::for_kind(AppKind::Chat);
+    }
+
+    if WEBVIEW2_OR_ELECTRON_EXES.iter().any(|e| exe == *e) || is_chromium_window_class(class_name) {
+        if is_slow_web_editor_title(title_clean) {
+            return AppProfile::google_docs();
+        }
+        return AppProfile::electron();
     }
 
     AppProfile::for_kind(AppKind::Standard)
@@ -549,6 +731,149 @@ mod tests {
         assert!(gdocs.slow_web_editor);
         assert!(!gdocs.drop_completion);
         assert!(gdocs.split_chromium_repeats);
+
+        // Electron / CEF / Chromium-class apps not listed in CHROMIUM_EXES (e.g. Antigravity,
+        // Notion, Figma) must classify as Electron/Chromium (never Standard with EM_REPLACESEL).
+        for (exe, class) in [
+            ("antigravity.exe", "Chrome_WidgetWin_1"),
+            ("antigravity.exe", "Chrome_RenderWidgetHostHWND"),
+            ("notion.exe", "Chrome_WidgetWin_1"),
+            ("figma.exe", "Chrome_WidgetWin_0"),
+        ] {
+            let prof = classify_process_and_window(exe, class, "Chat", false, &[]);
+            assert_eq!(
+                prof.kind,
+                AppKind::Chromium,
+                "expected Chromium/Electron for {exe} ({class})"
+            );
+            assert!(prof.allow_auto_fix);
+            assert!(!prof.use_em_replace);
+            assert!(prof.split_chromium_repeats);
+            assert!(!prof.drop_completion);
+            assert!(!prof.slow_web_editor);
+        }
+
+        // Google Docs inside an unlisted Chromium browser (e.g. Vivaldi) still gets slow_web_editor.
+        let vivaldi_gdocs = classify_process_and_window(
+            "vivaldi.exe",
+            "Chrome_WidgetWin_1",
+            "Draft - Google Docs - Vivaldi",
+            false,
+            &[],
+        );
+        assert_eq!(vivaldi_gdocs.kind, AppKind::Chromium);
+        assert!(vivaldi_gdocs.slow_web_editor);
+        assert!(!vivaldi_gdocs.use_em_replace);
+        assert!(!vivaldi_gdocs.drop_completion);
+
+        // Security & IDE precedence must hold even when the window class is Chrome_WidgetWin_1.
+        assert_eq!(
+            classify_process_and_window("1password.exe", "Chrome_WidgetWin_1", "Vault", false, &[])
+                .kind,
+            AppKind::Excluded
+        );
+        assert_eq!(
+            classify_process_and_window("code.exe", "Chrome_WidgetWin_1", "main.rs", false, &[])
+                .kind,
+            AppKind::TerminalOrIde
+        );
+        assert_eq!(
+            classify_process_and_window(
+                "antigravity.exe",
+                "xterm-helper-textarea",
+                "Terminal",
+                false,
+                &[]
+            )
+            .kind,
+            AppKind::TerminalOrIde
+        );
+
+        // Gecko browsers (Firefox, Zen, LibreWolf) skip EM_REPLACESEL and activate slow_web_editor
+        // on Google Docs (EN/FA), Office Online, Canva, Figma, and Miro.
+        for (exe, title, expect_slow) in [
+            ("firefox.exe", "GitHub - Mozilla Firefox", false),
+            ("zen.exe", "Untitled document - Google Docs - Zen Browser", true),
+            ("firefox.exe", "سند بدون عنوان - اسناد Google - Mozilla Firefox", true),
+            ("librewolf.exe", "Proposal.docx - Microsoft Word - LibreWolf", true),
+            ("chrome.exe", "Poster - Canva - Google Chrome", true),
+            ("msedge.exe", "Architecture - Miro - Microsoft Edge", true),
+        ] {
+            let class = if exe == "chrome.exe" || exe == "msedge.exe" {
+                "Chrome_WidgetWin_1"
+            } else {
+                "MozillaWindowClass"
+            };
+            let prof = classify_process_and_window(exe, class, title, false, &[]);
+            assert!(!prof.use_em_replace, "{exe} must not use EM_REPLACESEL");
+            assert_eq!(
+                prof.slow_web_editor, expect_slow,
+                "unexpected slow_web_editor for {exe} ({title})"
+            );
+        }
+
+        // Electron/WebView2 chat apps (Discord, Slack, WebView2 WhatsApp) get Chromium repeat-split
+        // while keeping AppKind::Chat; native Qt Telegram keeps Chat without Chromium repeat-split.
+        let discord =
+            classify_process_and_window("discord.exe", "Chrome_WidgetWin_1", "General", false, &[]);
+        assert_eq!(discord.kind, AppKind::Chat);
+        assert!(discord.split_chromium_repeats);
+        assert!(!discord.use_em_replace);
+
+        let slack =
+            classify_process_and_window("slack.exe", "Chrome_WidgetWin_1", "Slack", false, &[]);
+        assert_eq!(slack.kind, AppKind::Chat);
+        assert!(slack.split_chromium_repeats);
+
+        let telegram = classify_process_and_window(
+            "telegram.exe",
+            "Qt5152QWindowIcon",
+            "(3) Telegram",
+            false,
+            &[],
+        );
+        assert_eq!(telegram.kind, AppKind::Chat);
+        assert!(!telegram.split_chromium_repeats);
+        assert!(!telegram.use_em_replace);
+
+        // New Outlook (WebView2) -> Electron; Classic Outlook / PowerPoint / OneNote -> Word;
+        // LibreOffice Calc -> Spreadsheet; JetBrains / PuTTY / ConsoleWindowClass -> TerminalOrIde;
+        // VNC / scrcpy / Hyper-V / crypto wallets -> Excluded.
+        let new_outlook =
+            classify_process_and_window("olk.exe", "Olk Host", "Inbox - Outlook", false, &[]);
+        assert_eq!(new_outlook.kind, AppKind::Chromium);
+        assert!(new_outlook.split_chromium_repeats);
+        assert!(!new_outlook.use_em_replace);
+
+        for office_exe in ["outlook.exe", "powerpnt.exe", "onenote.exe"] {
+            let prof = classify_process_and_window(office_exe, "NetUIHWND", "Doc", false, &[]);
+            assert_eq!(prof.kind, AppKind::Word);
+            assert!(prof.word_prepare_layout);
+        }
+        assert_eq!(
+            classify_process_and_window("scalc.exe", "SALFRAME", "Sheet1", false, &[]).kind,
+            AppKind::Spreadsheet
+        );
+        for (exe, cls) in [
+            ("idea64.exe", "SunAwtFrame"),
+            ("pycharm64.exe", "SunAwtFrame"),
+            ("putty.exe", "PuTTY"),
+            ("customshell.exe", "ConsoleWindowClass"),
+            ("customterm.exe", "CASCADIA_HOSTING_WINDOW_CLASS"),
+        ] {
+            assert_eq!(
+                classify_process_and_window(exe, cls, "Work", false, &[]).kind,
+                AppKind::TerminalOrIde,
+                "expected TerminalOrIde for {exe} ({cls})"
+            );
+        }
+        for excl_exe in ["vncviewer.exe", "scrcpy.exe", "vmconnect.exe", "exodus.exe", "nordpass.exe"] {
+            assert_eq!(
+                classify_process_and_window(excl_exe, "Any", "Any", false, &[]).kind,
+                AppKind::Excluded,
+                "expected Excluded for {excl_exe}"
+            );
+        }
     }
 
     #[test]

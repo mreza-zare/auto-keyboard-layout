@@ -705,6 +705,42 @@
       "raw_keys": "fdh pull request v, ]; ;kdl ",
       "expected_screen": "بیا pull request رو چک کنیم ",
       "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-MIX-009",
+      "category": "compound_en_in_fa",
+      "status": "active",
+      "app_profile": "electron",
+      "title": "CamelCase compound 'AntiGravity' and 'PullRequest' inside Persian sentence",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "j,d AntiGravity d; PullRequest fhc ;vnl ",
+      "expected_screen": "توی AntiGravity یک PullRequest باز کردم ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-MIX-010",
+      "category": "compound_en_in_fa",
+      "status": "active",
+      "app_profile": "electron",
+      "title": "Unhyphenated lowercase compounds 'codebase' and 'subagent' inside Persian sentence",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "hdk codebase fh subagent fijv an ",
+      "expected_screen": "این codebase با subagent بهتر شد ",
+      "max_extra_keys": 0
+    },
+    {
+      "id": "SCEN-MIX-011",
+      "category": "compound_en_in_fa",
+      "status": "active",
+      "app_profile": "gecko",
+      "title": "Compound CamelCase with Persian suffix 'DarkModeی' and 'AntiGravityها'",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "hdk DarkModed , AntiGravityih uhgd isjk ",
+      "expected_screen": "این DarkModeی و AntiGravityها عالی هستن ",
+      "max_extra_keys": 0
     }
   ]
 }

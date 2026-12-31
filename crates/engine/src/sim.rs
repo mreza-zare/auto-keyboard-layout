@@ -34,7 +34,10 @@ pub fn app_profile_from_name(name: &str) -> Result<AppProfile, String> {
     match name {
         "standard" => Ok(AppProfile::for_kind(AppKind::Standard)),
         "chat" => Ok(AppProfile::for_kind(AppKind::Chat)),
+        "chat_chromium" => Ok(AppProfile::chat_chromium()),
         "chromium" => Ok(AppProfile::for_kind(AppKind::Chromium)),
+        "electron" => Ok(AppProfile::electron()),
+        "gecko" => Ok(AppProfile::gecko()),
         "google_docs" => Ok(AppProfile::google_docs()),
         "notepad_win11" => Ok(AppProfile::for_kind(AppKind::NotepadWin11)),
         "word" => Ok(AppProfile::for_kind(AppKind::Word)),

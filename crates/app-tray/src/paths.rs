@@ -13,6 +13,14 @@ pub struct AppPaths {
     pub bip39_en: PathBuf,
     pub config_json: PathBuf,
     pub exceptions_json: PathBuf,
+    /// Optional metadata-only diagnostic log path (`%TEMP%\akl-diag.log`), enabled ONLY when
+    /// `--diag` is passed explicitly. Never records raw keystrokes, words, or window titles.
+    pub diag_log: Option<PathBuf>,
+}
+
+/// Returns `true` when `--diag` was passed explicitly on the command line.
+pub fn diag_enabled_for(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--diag")
 }
 
 /// Returns `true` only in debug builds or when `--dev-data` is explicitly passed.
@@ -54,6 +62,8 @@ impl AppPaths {
             .unwrap_or_else(|| exe_dir.clone());
         let appdata_dir = appdata_base.join("auto-keyboard-layout");
 
+        let diag_log = diag_enabled_for(args).then(|| std::env::temp_dir().join("akl-diag.log"));
+
         Self {
             en_fst: data_dir.join("en.fst"),
             fa_fst: data_dir.join("fa.fst"),
@@ -63,6 +73,7 @@ impl AppPaths {
             data_dir,
             config_json: appdata_dir.join("config.json"),
             exceptions_json: appdata_dir.join("exceptions.json"),
+            diag_log,
         }
     }
 }
@@ -127,6 +138,8 @@ mod tests {
 
         // Release mode without --dev-data MUST ignore ./data/ in CWD!
         assert!(!allow_cwd_fallback_for(false, &[]));
+        assert!(!diag_enabled_for(&[]));
+        assert!(diag_enabled_for(&["--diag".to_owned()]));
         assert_eq!(
             resolve_data_dir(&exe_dir, &cwd_dir, allow_cwd_fallback_for(false, &[])),
             exe_dir.join("data")

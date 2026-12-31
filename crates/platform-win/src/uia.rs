@@ -1,6 +1,6 @@
 use crate::safety::{FocusSafetyState, PasswordFlag};
 use crossbeam_channel::{bounded, select, Receiver, RecvTimeoutError, Sender};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ struct BoundsRequest {
 pub struct UiaWorkerHandle {
     latest_hwnd: Arc<AtomicIsize>,
     latest_gen: Arc<AtomicU64>,
+    last_hr: Arc<AtomicI32>,
     shutdown: Arc<AtomicBool>,
     wake_tx: Sender<()>,
     bounds_tx: Sender<BoundsRequest>,
@@ -38,6 +39,7 @@ impl UiaWorkerHandle {
     pub fn new(safety: Arc<FocusSafetyState>) -> Self {
         let latest_hwnd = Arc::new(AtomicIsize::new(0));
         let latest_gen = Arc::new(AtomicU64::new(0));
+        let last_hr = Arc::new(AtomicI32::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
         let (wake_tx, wake_rx) = bounded::<()>(1);
         let (bounds_tx, bounds_rx) = bounded::<BoundsRequest>(BOUNDS_QUEUE_CAP);
@@ -45,6 +47,7 @@ impl UiaWorkerHandle {
 
         let w_hwnd = Arc::clone(&latest_hwnd);
         let w_gen = Arc::clone(&latest_gen);
+        let w_hr = Arc::clone(&last_hr);
         let w_shutdown = Arc::clone(&shutdown);
 
         let thread = thread::Builder::new()
@@ -57,8 +60,15 @@ impl UiaWorkerHandle {
 
                 let automation: Option<IUIAutomation> = if com_initialized {
                     // SAFETY: STA COM is initialized on this thread; instantiates standard UIA.
-                    unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() }
+                    match unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
+                        Ok(u) => Some(u),
+                        Err(e) => {
+                            w_hr.store(e.code().0, Ordering::Release);
+                            None
+                        }
+                    }
                 } else {
+                    w_hr.store(hr.0, Ordering::Release);
                     None
                 };
 
@@ -83,6 +93,7 @@ impl UiaWorkerHandle {
                             check_focused_element(
                                 uia,
                                 &safety,
+                                &w_hr,
                                 hwnd,
                                 pending_gen,
                                 &w_shutdown,
@@ -127,12 +138,19 @@ impl UiaWorkerHandle {
         Self {
             latest_hwnd,
             latest_gen,
+            last_hr,
             shutdown,
             wake_tx,
             bounds_tx,
             done_rx,
             thread,
         }
+    }
+
+    /// Returns the last Win32/COM `HRESULT` observed by the STA UIA worker (`0` = `S_OK`).
+    #[inline]
+    pub fn last_hr(&self) -> i32 {
+        self.last_hr.load(Ordering::Acquire)
     }
 
     /// Requests an asynchronous UIA safety check for generation `generation`.
@@ -202,6 +220,7 @@ fn wait_interruptible(
 fn check_focused_element(
     uia: &IUIAutomation,
     safety: &FocusSafetyState,
+    last_hr: &AtomicI32,
     hwnd: isize,
     target_gen: u64,
     shutdown: &AtomicBool,
@@ -228,7 +247,8 @@ fn check_focused_element(
             return;
         }
         match inspect_focused_flags(uia) {
-            Some((is_password, is_xterm)) => {
+            Ok((is_password, is_xterm)) => {
+                last_hr.store(0, Ordering::Release);
                 let flag = if is_password {
                     PasswordFlag::Password
                 } else {
@@ -237,13 +257,15 @@ fn check_focused_element(
                 safety.set_resolved(target_gen, flag, is_xterm);
                 return;
             }
-            None if attempt == 0 => {
+            Err(hr) if attempt == 0 => {
+                last_hr.store(hr, Ordering::Release);
                 // Brief interruptible retry handles WinUI3/Electron focus-settlement races.
                 if wait_interruptible(wake_rx, RETRY_DELAY, shutdown, latest_gen, target_gen) {
                     return;
                 }
             }
-            None => {
+            Err(hr) => {
+                last_hr.store(hr, Ordering::Release);
                 // Leave fail-closed `Pending` so protected fields stay guarded without falsely
                 // flashing `pwhint`.
                 return;
@@ -252,16 +274,18 @@ fn check_focused_element(
     }
 }
 
-fn inspect_focused_flags(uia: &IUIAutomation) -> Option<(bool, bool)> {
+fn inspect_focused_flags(uia: &IUIAutomation) -> Result<(bool, bool), i32> {
     // SAFETY: `uia` is a valid STA `IUIAutomation` owned exclusively by this worker thread.
     // We query ONLY `UIA_IsPasswordPropertyId` and `UIA_ClassNamePropertyId` (never ValuePattern
     // or TextPattern text).
-    let element = unsafe { uia.GetFocusedElement().ok()? };
-    let is_password = unsafe { element.CurrentIsPassword().ok()? }.as_bool();
+    let element = unsafe { uia.GetFocusedElement() }.map_err(|e| e.code().0)?;
+    let is_password = unsafe { element.CurrentIsPassword() }
+        .map_err(|e| e.code().0)?
+        .as_bool();
     let is_xterm = unsafe { element.CurrentClassName().ok() }
         .map(|bstr| eq_utf16_ascii_case(&bstr, XTERM_CLASS))
         .unwrap_or(false);
-    Some((is_password, is_xterm))
+    Ok((is_password, is_xterm))
 }
 
 fn query_focused_bounds_uia(uia: &IUIAutomation) -> Option<(i32, i32, i32, i32)> {

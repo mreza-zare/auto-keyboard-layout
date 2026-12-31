@@ -146,6 +146,34 @@
       "expected_screen": "سلام\n",
       "max_extra_keys": 0,
       "notes": "Tracked open for Phase 2 Enter Guard (ADR-003); Phase 1 deliberately passes Enter through untouched to avoid accidental chat/form submission."
+    },
+    {
+      "id": "BUG-006",
+      "reported": "2026-12-31",
+      "status": "fixed",
+      "app": "Antigravity (Electron)",
+      "app_profile": "electron",
+      "title": "Electron apps ('Chrome_WidgetWin_1', e.g. Antigravity) auto-switch EN<->FA cleanly without EmReplaceFailed",
+      "start_lang": "en",
+      "layout": "standard",
+      "raw_keys": "sghl hello ",
+      "expected_screen": "سلام hello ",
+      "max_extra_keys": 0,
+      "notes": "Unlisted Electron/CEF apps previously fell into AppKind::Standard (use_em_replace=true) and aborted on EmReplaceFailed. Fixed by classifying Chrome_WidgetWin_*/Chrome_RenderWidgetHostHWND as AppProfile::electron() and strictly gating try_em_replace to classic Win32 Edit/RichEdit classes (verified in platform-win)."
+    },
+    {
+      "id": "BUG-007",
+      "reported": "2026-12-31",
+      "status": "fixed",
+      "app": "Antigravity (Electron)",
+      "app_profile": "electron",
+      "title": "Compound/CamelCase English names ('AntiGravity' / 'antigravity') on FA recover cleanly instead of 'شدفهلقشرهفغ'",
+      "start_lang": "fa",
+      "layout": "standard",
+      "raw_keys": "j,d AntiGravity , antigravity ",
+      "expected_screen": "توی AntiGravity و antigravity ",
+      "max_extra_keys": 0,
+      "notes": "Fixed generally via zero-alloc CamelCase compound splitting (lookup_en_camel_compound), audited productive prefix / two-word compound splitting (0 collisions across 42,832 FA words), and audited modern AI/app supplement entries."
     }
   ]
 }

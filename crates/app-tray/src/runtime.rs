@@ -15,6 +15,7 @@ use platform_win::{
     RecentExeRing, UiaWorkerHandle, WinEventGuard, WindowSnapshot,
 };
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -105,6 +106,31 @@ impl SavedManualWord {
 impl Drop for SavedManualWord {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+/// Opt-in metadata-only diagnostic log (`--diag`), writing to `%TEMP%\akl-diag.log`.
+/// NEVER logs raw keystrokes, typed text, replacements, clipboard contents, or window titles.
+struct DiagSink {
+    file: Option<fs::File>,
+}
+
+impl DiagSink {
+    fn open(path: Option<&Path>) -> Self {
+        let file = path.and_then(|p| fs::File::create(p).ok());
+        Self { file }
+    }
+
+    #[inline]
+    fn is_enabled(&self) -> bool {
+        self.file.is_some()
+    }
+
+    fn log(&mut self, args: std::fmt::Arguments<'_>) {
+        if let Some(ref mut f) = self.file {
+            let _ = writeln!(f, "[{}ms] {}", now_ms(), args);
+            let _ = f.flush();
+        }
     }
 }
 
@@ -275,6 +301,19 @@ impl RuntimeHandle {
         let worker_safety = Arc::clone(&safety);
         let worker_uia = Arc::clone(&uia);
         let worker_shutdown = Arc::clone(&shutdown);
+        let mut diag = DiagSink::open(paths.diag_log.as_deref());
+        if diag.is_enabled() {
+            let fa_summary: Vec<String> = installed_fa
+                .iter()
+                .map(|l| format!("{:?}:0x{:08X}", l.kind, l.hkl as u32))
+                .collect();
+            diag.log(format_args!(
+                "START data_dir={} installed_fa={:?} override={:?}",
+                paths.data_dir.display(),
+                fa_summary,
+                initial_cfg.fa_layout_override
+            ));
+        }
 
         let worker = thread::Builder::new()
             .name("akl-worker".to_owned())
@@ -297,6 +336,7 @@ impl RuntimeHandle {
                     snap_rx,
                     cmd_rx,
                     notifier,
+                    diag,
                 );
             })
             .ok();
@@ -639,6 +679,7 @@ fn run_worker_loop(
     snap_rx: Receiver<WindowSnapshot>,
     cmd_rx: Receiver<RuntimeCommand>,
     notifier: SharedUiNotifier,
+    mut diag: DiagSink,
 ) {
     let app_cfg = cfg.app.clone();
     let detector = Detector::new(lexicon, app_cfg.clone());
@@ -803,6 +844,23 @@ fn run_worker_loop(
                 current_class = snap.class_name;
                 current_profile = snap.profile;
                 current_fullscreen = snap.is_fullscreen_game;
+                if diag.is_enabled() {
+                    diag.log(format_args!(
+                        "SNAP hwnd_fg=0x{:X} exe={} class={} kind={:?} allow_auto={} use_em={} slow_web={} fs={} flag={:?} xterm={} gen={} uia_hr=0x{:08X}",
+                        current_fg,
+                        snap.exe_lower,
+                        current_class,
+                        current_profile.kind,
+                        current_profile.allow_auto_fix,
+                        current_profile.use_em_replace,
+                        current_profile.slow_web_editor,
+                        current_fullscreen,
+                        safety.flag(),
+                        safety.is_terminal_element(),
+                        safety.generation(),
+                        uia.last_hr() as u32
+                    ));
+                }
                 gate.set_app_allows_tab_popup(
                     current_profile.allow_tab_popup && !current_fullscreen && !engine.is_paused(),
                 );
@@ -1106,6 +1164,16 @@ fn run_worker_loop(
                     continue;
                 }
                 if flag == PasswordFlag::Pending || safety.is_terminal_element() {
+                    if diag.is_enabled() {
+                        diag.log(format_args!(
+                            "KEY_BLOCKED flag={:?} xterm={} gen={} uia_hr=0x{:08X} kind={:?}",
+                            flag,
+                            safety.is_terminal_element(),
+                            safety.generation(),
+                            uia.last_hr() as u32,
+                            current_profile.kind
+                        ));
+                    }
                     engine.on_focus_or_click_or_selection();
                     gate.clear_tab_offer();
                     saved_manual_word.clear();
@@ -1119,6 +1187,14 @@ fn run_worker_loop(
                     notifier.send(UiCommand::HidePwHint);
                 }
                 if engine.is_paused() || current_fullscreen || current_profile.kind == AppKind::Excluded {
+                    if diag.is_enabled() {
+                        diag.log(format_args!(
+                            "KEY_SKIPPED paused={} fs={} kind={:?}",
+                            engine.is_paused(),
+                            current_fullscreen,
+                            current_profile.kind
+                        ));
+                    }
                     continue;
                 }
 
@@ -1184,6 +1260,8 @@ fn run_worker_loop(
                 };
                 let expected_seq = raw_ev.typed_seq;
 
+                let buf_len_before = engine.word_buffer().events().len();
+                let buf_poisoned_before = engine.word_buffer().poisoned;
                 let action = engine.on_key_event_with_decoded(
                     key_ev,
                     predecoded.as_ref(),
@@ -1197,6 +1275,46 @@ fn run_worker_loop(
                     &exceptions,
                     raw_ev.timestamp_ms,
                 );
+
+                if diag.is_enabled() && (is_space || !matches!(action, EngineAction::PassThrough)) {
+                    let action_tag = match &action {
+                        EngineAction::PassThrough => "PassThrough".to_owned(),
+                        EngineAction::AutoReplace {
+                            span,
+                            target_lang,
+                            target_hkl,
+                            trailing_space,
+                            ..
+                        } => format!(
+                            "AutoReplace(target={target_lang:?},hkl=0x{:08X},back={},space={trailing_space})",
+                            *target_hkl as u32, span.vk_back_count
+                        ),
+                        EngineAction::ShowTabPopup { offer } => format!(
+                            "ShowTabPopup(target={:?},back={})",
+                            offer.target_lang, offer.span.vk_back_count
+                        ),
+                        EngineAction::DismissTabPopup => "DismissTabPopup".to_owned(),
+                        EngineAction::UndoReplace { span, .. } => {
+                            format!("UndoReplace(back={})", span.vk_back_count)
+                        }
+                        EngineAction::ClearState => "ClearState".to_owned(),
+                    };
+                    diag.log(format_args!(
+                        "STEP space={} buf_len={} poisoned={} src={:?}:0x{:08X} fa={:?}:0x{:08X} kind={:?} allow_auto={} hwnd_focus=0x{:X} hwnd_fg=0x{:X} -> {}",
+                        is_space,
+                        buf_len_before,
+                        buf_poisoned_before,
+                        source_lang,
+                        source_hkl as u32,
+                        fa_kind,
+                        fa_hkl as u32,
+                        current_profile.kind,
+                        current_profile.allow_auto_fix,
+                        hwnd_focus,
+                        hwnd_fg,
+                        action_tag
+                    ));
+                }
 
                 match action {
                     EngineAction::PassThrough => {}
@@ -1213,7 +1331,7 @@ fn run_worker_loop(
                     } => {
                         gate.clear_tab_offer();
                         hide_tab_popup(&mut tab_popup_visible, &notifier);
-                        let _ = do_inject(
+                        let res = do_inject(
                             hwnd_focus,
                             hwnd_fg,
                             span,
@@ -1226,6 +1344,16 @@ fn run_worker_loop(
                             &current_profile,
                             expected_seq,
                         );
+                        if diag.is_enabled() {
+                            diag.log(format_args!(
+                                "INJECT use_em={} target={:?} target_hkl=0x{:08X} back={} -> {:?}",
+                                current_profile.use_em_replace,
+                                target_lang,
+                                resolve_target_hkl(target_lang, target_hkl, fa_hkl, last_en_hkl) as u32,
+                                span.vk_back_count,
+                                res
+                            ));
+                        }
                         text.zeroize();
                     }
                     EngineAction::ShowTabPopup { offer } => {
