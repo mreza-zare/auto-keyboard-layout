@@ -4,7 +4,7 @@ pub mod normalize;
 pub mod reverse;
 
 pub use decoder::{decode_events, decode_physical_ascii, is_word_boundary_key};
-pub use normalize::{normalize_fa, strip_zwnj};
+pub use normalize::{is_already_clean_fa, normalize_fa, strip_zwnj};
 pub use reverse::convert_fa_str_to_en;
 
 #[cfg(test)]

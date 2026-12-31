@@ -4,7 +4,7 @@ use unicode_normalization::UnicodeNormalization;
 /// (no Arabic variants, no combining marks/diacritics, no tatweel/BiDi/ZW noise,
 /// no whitespace, and no leading/trailing/consecutive ZWNJ).
 #[inline]
-fn is_already_clean_fa(input: &str) -> bool {
+pub fn is_already_clean_fa(input: &str) -> bool {
     let mut prev_zwnj = false;
     let mut first = true;
     for c in input.chars() {

@@ -295,15 +295,14 @@ impl Phase1Engine {
                 &effective_ctx,
                 exceptions,
             );
-            let original_text = match source_lang {
-                Lang::En => decoded.en.clone(),
-                Lang::Fa => decoded.fa.clone(),
-            };
-
             match (decision.tier, decision.target, decision.replacement) {
                 (ActionTier::AutoFix, Some(target_lang), Some(replacement))
                     if app.allow_auto_fix =>
                 {
+                    let original_text = match source_lang {
+                        Lang::En => decoded.en.clone(),
+                        Lang::Fa => decoded.fa.clone(),
+                    };
                     let mut orig_full = original_text.clone();
                     orig_full.push(' ');
                     let mut repl_full = replacement.clone();
@@ -340,6 +339,10 @@ impl Phase1Engine {
                 (ActionTier::OfferTab, Some(target_lang), Some(replacement))
                     if app.allow_tab_popup =>
                 {
+                    let original_text = match source_lang {
+                        Lang::En => decoded.en.clone(),
+                        Lang::Fa => decoded.fa.clone(),
+                    };
                     let mut orig_full = original_text.clone();
                     orig_full.push(' ');
                     let span = DeleteSpan::of(&orig_full);
@@ -655,9 +658,9 @@ impl Phase1Engine {
         source_lang: Lang,
         fa_layout: PersianLayoutKind,
     ) {
-        if source_lang == Lang::En && !(ev.ctrl || ev.alt) && !ev.is_zwnj {
-            match ev.code {
-                KeyCode::Char(base) => {
+        if !(ev.ctrl || ev.alt) && !ev.is_zwnj {
+            match (source_lang, ev.code) {
+                (Lang::En, KeyCode::Char(base)) => {
                     let en_shift = if base.is_ascii_lowercase() {
                         ev.shift ^ ev.caps_lock
                     } else {
@@ -668,12 +671,41 @@ impl Phase1Engine {
                     self.record_undo_tail(ch.encode_utf8(&mut utf8));
                     return;
                 }
-                KeyCode::Oem102 => {
+                (Lang::En, KeyCode::Oem102) => {
                     self.record_undo_tail(if ev.shift { "|" } else { "\\" });
                     return;
                 }
-                KeyCode::Space => {
+                (Lang::En, KeyCode::Space) => {
                     self.record_undo_tail(" ");
+                    return;
+                }
+                (Lang::Fa, KeyCode::Char(base)) => {
+                    if !self.cfg.convert_digits && base.is_ascii_digit() && !ev.shift {
+                        let mut utf8 = [0u8; 4];
+                        self.record_undo_tail(base.encode_utf8(&mut utf8));
+                        return;
+                    }
+                    if let Some(mapped) = layout::keymaps::lookup_fa_str(base, ev.shift, fa_layout) {
+                        self.record_undo_tail(mapped);
+                        return;
+                    }
+                    let mut utf8 = [0u8; 4];
+                    self.record_undo_tail(base.encode_utf8(&mut utf8));
+                    return;
+                }
+                (Lang::Fa, KeyCode::Oem102) => {
+                    let mapped = layout::keymaps::lookup_fa_str('\\', ev.shift, fa_layout)
+                        .unwrap_or(if ev.shift { "|" } else { "\\" });
+                    self.record_undo_tail(mapped);
+                    return;
+                }
+                (Lang::Fa, KeyCode::Space) => {
+                    let text = if fa_layout == PersianLayoutKind::Standard && ev.shift {
+                        "\u{200c}"
+                    } else {
+                        " "
+                    };
+                    self.record_undo_tail(text);
                     return;
                 }
                 _ => {}

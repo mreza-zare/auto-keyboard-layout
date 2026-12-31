@@ -55,7 +55,7 @@ pub fn check_hard_guards(
         return Some(ShieldReason::HighEntropy);
     }
     if !target_lexicon_known
-        && is_high_entropy_secret(&decoded.en, cfg.entropy_threshold_bits)
+        && entropy::is_high_entropy_secret_after_hard(&decoded.en, cfg.entropy_threshold_bits)
     {
         return Some(ShieldReason::HighEntropy);
     }

@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 
 use core_types::{AppConfig, DecodedPair, Lang};
-use layout::normalize_fa;
+use layout::{is_already_clean_fa, normalize_fa};
 
 use crate::{check_hard_guards, classify_casing_shield, GuardContext};
 
@@ -97,8 +97,33 @@ impl ExceptionStore {
         if self.words.is_empty() {
             return false;
         }
-        let norm = normalize_key(key);
-        !norm.is_empty() && self.words.contains(&norm)
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.is_ascii() {
+            if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+                return self.words.contains(trimmed);
+            }
+            if trimmed.len() <= 64 {
+                let mut buf = [0u8; 64];
+                for (dst, &b) in buf.iter_mut().zip(trimmed.as_bytes().iter()) {
+                    *dst = b.to_ascii_lowercase();
+                }
+                if let Ok(lower) = std::str::from_utf8(&buf[..trimmed.len()]) {
+                    return self.words.contains(lower);
+                }
+            }
+            let norm = trimmed.to_ascii_lowercase();
+            return self.words.contains(norm.as_str());
+        }
+        // Fast path: most hot-path Persian lookups pass `decoded.fa_normalized`, which is
+        // already normalized; skip heap allocation unless Arabic variants/diacritics/edges exist.
+        if is_already_clean_fa(trimmed) {
+            return self.words.contains(trimmed);
+        }
+        let norm = normalize_fa(trimmed);
+        !norm.is_empty() && self.words.contains(norm.as_str())
     }
 
     pub fn list(&self) -> Vec<String> {

@@ -21,10 +21,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
-    GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW,
-    PostThreadMessageW, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_FOCUS,
-    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, MSG, OBJID_CLIENT,
-    OBJID_WINDOW, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER,
+    GetMessageW, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW,
+    TranslateMessage, CHILDID_SELF, EVENT_OBJECT_FOCUS, EVENT_OBJECT_NAMECHANGE,
+    EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, MSG, OBJID_CLIENT, OBJID_WINDOW, PM_NOREMOVE,
+    WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER,
 };
 
 const MAX_TITLE_UTF16: usize = 512;
@@ -569,18 +569,13 @@ fn query_class_name(hwnd: isize) -> String {
     String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())])
 }
 
-/// Reads the active window title strictly in RAM (never logged or persisted).
+/// Reads the active window title strictly in RAM (never logged or persisted) using a stack UTF-16
+/// buffer to avoid intermediate heap allocation on every focus/name-change event.
 fn query_title_in_ram(hwnd: isize) -> String {
     if hwnd == 0 {
         return String::new();
     }
-    // SAFETY: `GetWindowTextLengthW` validates `hwnd`; cap allocation to `MAX_TITLE_UTF16`.
-    let raw_len = unsafe { GetWindowTextLengthW(hwnd_from_isize(hwnd)) };
-    if raw_len <= 0 {
-        return String::new();
-    }
-    let cap = (raw_len as usize + 1).min(MAX_TITLE_UTF16);
-    let mut buf = vec![0u16; cap];
+    let mut buf = [0u16; MAX_TITLE_UTF16];
     // SAFETY: `GetWindowTextW` writes at most `buf.len()` UTF-16 units and validates `hwnd`.
     let written = unsafe { GetWindowTextW(hwnd_from_isize(hwnd), &mut buf) };
     if written <= 0 {

@@ -68,16 +68,6 @@ fn entropy_from_sorted_chars(sorted: &[char]) -> f64 {
     h
 }
 
-const SECRET_PREFIXES: [&str; 7] = [
-    "sk-",
-    "ghp_",
-    "github_pat_",
-    "glpat-",
-    "xoxb-",
-    "xoxp-",
-    "AKIA",
-];
-
 #[inline]
 pub fn is_uuid(s: &str) -> bool {
     let b = s.as_bytes();
@@ -118,51 +108,107 @@ pub fn is_base32_secret(s: &str) -> bool {
 }
 
 /// Unconditional secret formats (prefixes, UUID, hex>=16, Base32>=16, token len>24).
+#[inline]
 pub fn is_hard_secret_format(s: &str) -> bool {
-    if s.is_empty() {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
         return false;
     }
-    if s.chars().count() > 24 {
+    if bytes.len() > 24 && (s.is_ascii() || s.chars().count() > 24) {
         return true;
     }
-    for p in SECRET_PREFIXES {
-        if s.starts_with(p) {
+    if bytes.len() >= 3 {
+        let matched_prefix = match bytes[0] {
+            b's' => s.starts_with("sk-"),
+            b'g' => s.starts_with("ghp_") || s.starts_with("github_pat_") || s.starts_with("glpat-"),
+            b'x' => s.starts_with("xoxb-") || s.starts_with("xoxp-"),
+            b'A' => s.starts_with("AKIA"),
+            _ => false,
+        };
+        if matched_prefix {
             return true;
         }
     }
-    is_uuid(s) || is_hex_run(s, 16) || is_base32_secret(s)
+    if bytes.len() >= 16 {
+        return is_uuid(s) || is_hex_run(s, 16) || is_base32_secret(s);
+    }
+    false
+}
+
+/// Statistical secret check assuming `is_hard_secret_format(s)` has already been checked.
+/// Skips `shannon_entropy_bits` (`f64::log2` over 128 buckets) for all words shorter than 10
+/// chars and all pure single-script alphabetic words.
+#[inline]
+pub(crate) fn is_high_entropy_secret_after_hard(s: &str, threshold_bits: f64) -> bool {
+    if s.len() < 8 {
+        return false;
+    }
+    let (mut char_len, mut has_lower, mut has_upper, mut has_digit, mut has_sym) =
+        (0usize, false, false, false, false);
+    let mut all_alpha_or_zwnj = true;
+    if s.is_ascii() {
+        char_len = s.len();
+        for &b in s.as_bytes() {
+            if b.is_ascii_lowercase() {
+                has_lower = true;
+            } else if b.is_ascii_uppercase() {
+                has_upper = true;
+            } else if b.is_ascii_digit() {
+                has_digit = true;
+                all_alpha_or_zwnj = false;
+            } else if !b.is_ascii_whitespace() {
+                has_sym = true;
+                all_alpha_or_zwnj = false;
+            } else {
+                all_alpha_or_zwnj = false;
+            }
+        }
+    } else {
+        for c in s.chars() {
+            char_len += 1;
+            if c.is_ascii_lowercase() {
+                has_lower = true;
+            } else if c.is_ascii_uppercase() {
+                has_upper = true;
+            } else if c.is_ascii_digit() {
+                has_digit = true;
+                all_alpha_or_zwnj = false;
+            } else if c.is_ascii() && !c.is_whitespace() {
+                has_sym = true;
+                all_alpha_or_zwnj = false;
+            } else if !(c.is_alphabetic() || c == '\u{200c}') {
+                all_alpha_or_zwnj = false;
+            }
+        }
+        if char_len < 8 {
+            return false;
+        }
+    }
+
+    let classes = (has_lower as u8) + (has_upper as u8) + (has_digit as u8) + (has_sym as u8);
+    if classes >= 3 {
+        return true;
+    }
+
+    let pure_single_script_alpha =
+        !has_digit && !has_sym && !(has_lower && has_upper) && all_alpha_or_zwnj;
+    if char_len < 10 || pure_single_script_alpha {
+        return false;
+    }
+
+    let h = shannon_entropy_bits(s);
+    if (char_len as f64) * h >= 44.0 {
+        return true;
+    }
+    char_len >= 14 && h >= threshold_bits
 }
 
 pub fn is_high_entropy_secret(s: &str, threshold_bits: f64) -> bool {
-    let char_len = s.chars().count();
-    if char_len == 0 {
+    if s.is_empty() {
         return false;
     }
     if is_hard_secret_format(s) {
         return true;
     }
-    let (mut has_lower, mut has_upper, mut has_digit, mut has_sym) = (false, false, false, false);
-    for c in s.chars() {
-        if c.is_ascii_lowercase() {
-            has_lower = true;
-        } else if c.is_ascii_uppercase() {
-            has_upper = true;
-        } else if c.is_ascii_digit() {
-            has_digit = true;
-        } else if c.is_ascii() && !c.is_whitespace() {
-            has_sym = true;
-        }
-    }
-    let classes = (has_lower as u8) + (has_upper as u8) + (has_digit as u8) + (has_sym as u8);
-    if char_len >= 8 && classes >= 3 {
-        return true;
-    }
-
-    let pure_single_script_alpha =
-        !has_digit && !has_sym && !(has_lower && has_upper) && s.chars().all(|c| c.is_alphabetic() || c == '\u{200c}');
-    let h = shannon_entropy_bits(s);
-    if char_len >= 10 && !pure_single_script_alpha && (char_len as f64) * h >= 44.0 {
-        return true;
-    }
-    char_len >= 14 && !pure_single_script_alpha && h >= threshold_bits
+    is_high_entropy_secret_after_hard(s, threshold_bits)
 }

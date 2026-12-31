@@ -222,39 +222,62 @@ pub fn is_shell_or_self_exe(exe_lower: &str) -> bool {
         .any(|s| base.eq_ignore_ascii_case(s))
 }
 
-fn matches_extra_excluded(exe_base_lower: &str, extra_excluded: &[String]) -> bool {
-    let stem = exe_base_lower
-        .strip_suffix(".exe")
-        .unwrap_or(exe_base_lower);
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return false;
+    }
+    let first = n[0].to_ascii_lowercase();
+    let end = h.len() - n.len();
+    for i in 0..=end {
+        if h[i].to_ascii_lowercase() == first && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
+fn strip_exe_suffix(name: &str) -> &str {
+    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &name[..name.len() - 4]
+    } else {
+        name
+    }
+}
+
+fn matches_extra_excluded(exe_base: &str, extra_excluded: &[String]) -> bool {
+    let stem = strip_exe_suffix(exe_base);
     extra_excluded.iter().any(|raw| {
-        let pat = raw.trim().to_ascii_lowercase();
-        !pat.is_empty() && (exe_base_lower == pat || stem == pat)
+        let pat = raw.trim();
+        !pat.is_empty() && (exe_base.eq_ignore_ascii_case(pat) || stem.eq_ignore_ascii_case(pat))
     })
 }
 
-/// In-RAM detection of canvas / heavy virtualized web editors inside Chromium or Gecko browsers
-/// (Google Docs / Sheets / Slides in EN or FA UI, Microsoft Office Online, Canva, Figma, Miro,
-/// Excalidraw). Zero storage or logging of window titles.
+/// Zero-allocation in-RAM detection of canvas / heavy virtualized web editors inside Chromium or
+/// Gecko browsers (Google Docs / Sheets / Slides in EN or FA UI, Microsoft Office Online, Canva,
+/// Figma, Miro, Excalidraw). Zero storage or logging of window titles.
 #[inline]
 pub fn is_slow_web_editor_title(title_clean: &str) -> bool {
-    let lower = title_clean.to_ascii_lowercase();
-    lower.contains("google docs")
-        || lower.contains("google sheets")
-        || lower.contains("google slides")
+    contains_ascii_case_insensitive(title_clean, "google docs")
+        || contains_ascii_case_insensitive(title_clean, "google sheets")
+        || contains_ascii_case_insensitive(title_clean, "google slides")
         || title_clean.contains("اسناد Google")
         || title_clean.contains("کاربرگ‌های Google")
         || title_clean.contains("اسلایدهای Google")
         || title_clean.contains("گوگل داکس")
-        || lower.contains(".docx")
-        || lower.contains(".pptx")
-        || lower.contains("microsoft word")
-        || lower.contains("powerpoint")
-        || lower.contains("onenote")
-        || lower.contains(" - canva")
-        || lower.contains(" – figma")
-        || lower.contains(" - figma")
-        || lower.contains(" - miro")
-        || lower.contains("excalidraw")
+        || contains_ascii_case_insensitive(title_clean, ".docx")
+        || contains_ascii_case_insensitive(title_clean, ".pptx")
+        || contains_ascii_case_insensitive(title_clean, "microsoft word")
+        || contains_ascii_case_insensitive(title_clean, "powerpoint")
+        || contains_ascii_case_insensitive(title_clean, "onenote")
+        || contains_ascii_case_insensitive(title_clean, " - canva")
+        || title_clean.contains(" – Figma")
+        || contains_ascii_case_insensitive(title_clean, " - figma")
+        || contains_ascii_case_insensitive(title_clean, " - miro")
+        || contains_ascii_case_insensitive(title_clean, "excalidraw")
 }
 
 /// Backward-compatible alias for `is_slow_web_editor_title`.
@@ -307,10 +330,12 @@ pub fn classify_process_and_window(
         return AppProfile::for_kind(AppKind::Excluded);
     }
 
-    let exe = exe_basename(exe_lower).to_ascii_lowercase();
+    let exe = exe_basename(exe_lower);
 
-    if matches_extra_excluded(&exe, extra_excluded)
-        || HARD_EXCLUDE_PATTERNS.iter().any(|pat| exe.contains(pat))
+    if matches_extra_excluded(exe, extra_excluded)
+        || HARD_EXCLUDE_PATTERNS
+            .iter()
+            .any(|pat| contains_ascii_case_insensitive(exe, pat))
     {
         return AppProfile::for_kind(AppKind::Excluded);
     }
@@ -319,44 +344,66 @@ pub fn classify_process_and_window(
         return AppProfile::for_kind(AppKind::FileDialog);
     }
 
-    if is_terminal_window_class(class_name) || TERMINAL_OR_IDE_EXES.iter().any(|t| exe == *t) {
+    if is_terminal_window_class(class_name)
+        || TERMINAL_OR_IDE_EXES
+            .iter()
+            .any(|t| exe.eq_ignore_ascii_case(t))
+    {
         return AppProfile::for_kind(AppKind::TerminalOrIde);
     }
 
-    if SPREADSHEET_EXES.iter().any(|s| exe == *s) {
+    if SPREADSHEET_EXES
+        .iter()
+        .any(|s| exe.eq_ignore_ascii_case(s))
+    {
         return AppProfile::for_kind(AppKind::Spreadsheet);
     }
 
-    if exe == "notepad.exe" && class_name.eq_ignore_ascii_case("RichEditD2DPT") {
+    if exe.eq_ignore_ascii_case("notepad.exe") && class_name.eq_ignore_ascii_case("RichEditD2DPT") {
         return AppProfile::for_kind(AppKind::NotepadWin11);
     }
 
-    if CHROMIUM_EXES.iter().any(|c| exe == *c) {
+    if CHROMIUM_EXES.iter().any(|c| exe.eq_ignore_ascii_case(c)) {
         if is_slow_web_editor_title(title_clean) {
             return AppProfile::google_docs();
         }
         return AppProfile::for_kind(AppKind::Chromium);
     }
 
-    if GECKO_BROWSER_EXES.iter().any(|g| exe == *g) || is_gecko_window_class(class_name) {
+    if GECKO_BROWSER_EXES
+        .iter()
+        .any(|g| exe.eq_ignore_ascii_case(g))
+        || is_gecko_window_class(class_name)
+    {
         if is_slow_web_editor_title(title_clean) {
             return AppProfile::google_docs();
         }
         return AppProfile::gecko();
     }
 
-    if OFFICE_WORD_EXES.iter().any(|o| exe == *o) {
+    if OFFICE_WORD_EXES
+        .iter()
+        .any(|o| exe.eq_ignore_ascii_case(o))
+    {
         return AppProfile::for_kind(AppKind::Word);
     }
 
-    if CHAT_EXES.iter().any(|c| exe == *c) {
-        if CHROMIUM_CHAT_EXES.iter().any(|c| exe == *c) || is_chromium_window_class(class_name) {
+    if CHAT_EXES.iter().any(|c| exe.eq_ignore_ascii_case(c)) {
+        if CHROMIUM_CHAT_EXES
+            .iter()
+            .any(|c| exe.eq_ignore_ascii_case(c))
+            || is_chromium_window_class(class_name)
+        {
             return AppProfile::chat_chromium();
         }
         return AppProfile::for_kind(AppKind::Chat);
     }
 
-    if WEBVIEW2_OR_ELECTRON_EXES.iter().any(|e| exe == *e) || is_chromium_window_class(class_name) {
+    if WEBVIEW2_OR_ELECTRON_EXES
+        .iter()
+        .any(|e| exe.eq_ignore_ascii_case(e))
+        || is_chromium_window_class(class_name)
+    {
         if is_slow_web_editor_title(title_clean) {
             return AppProfile::google_docs();
         }

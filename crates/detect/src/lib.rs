@@ -80,21 +80,63 @@ impl Lexicon {
 
     #[inline]
     fn lookup_en_any_case(&self, word: &str) -> Option<u16> {
-        if word.is_ascii() && word.len() <= 64 {
+        let len = word.len();
+        if word.is_ascii() && len <= 64 {
             let mut buf = [0u8; 64];
+            let mut has_apostrophe = false;
+            let mut has_hyphen = false;
+            let mut has_upper = false;
+            let mut all_alpha = true;
             for (i, b) in word.bytes().enumerate() {
-                buf[i] = b.to_ascii_lowercase();
+                if b.is_ascii_lowercase() {
+                    buf[i] = b;
+                } else if b.is_ascii_uppercase() {
+                    has_upper = true;
+                    buf[i] = b + 32;
+                } else {
+                    all_alpha = false;
+                    if b == b'\'' {
+                        has_apostrophe = true;
+                    } else if b == b'-' {
+                        has_hyphen = true;
+                    }
+                    buf[i] = b;
+                }
             }
-            let lower = std::str::from_utf8(&buf[..word.len()]).ok();
+            let lower = std::str::from_utf8(&buf[..len]).ok();
             let res = self
                 .en
-                .get(&buf[..word.len()])
+                .get(&buf[..len])
                 .map(|v| v as u16)
                 .or_else(|| lower.and_then(|s| self.tech_supplement.lookup_lower(s)))
-                .or_else(|| lower.and_then(|s| self.lookup_en_contraction(s)))
-                .or_else(|| lower.and_then(|s| self.lookup_en_hyphenated(s)))
-                .or_else(|| self.lookup_en_camel_compound(word))
-                .or_else(|| lower.and_then(|s| self.lookup_en_prefix_or_two_word_compound(s)));
+                .or_else(|| {
+                    if has_apostrophe {
+                        lower.and_then(|s| self.lookup_en_contraction(s))
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if has_hyphen {
+                        lower.and_then(|s| self.lookup_en_hyphenated(s))
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if all_alpha && has_upper && len >= 6 {
+                        self.lookup_en_camel_compound(word)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if all_alpha && (7..=28).contains(&len) {
+                        lower.and_then(|s| self.lookup_en_prefix_or_two_word_compound(s))
+                    } else {
+                        None
+                    }
+                });
             buf.zeroize();
             return res;
         }
