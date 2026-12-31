@@ -19,6 +19,7 @@
 | [oss-research.md](oss-research.md) | `reference` | انتخاب اجزا، بررسی لایسنس و PRها | تشریح کدبه‌کد ۱۱ ریپو، ماتریس Best-of-Breed و فهرست موارد ردشده |
 | [Phase 0 plan](superpowers/plans/2026-12-29-phase-0-groundwork-and-offline-sandbox.md) | `completed` | مرجع اجرای فاز ۰ | ۷ تسک TDD برای راه‌اندازی workspace، دو لی‌آوت فارسی، گاردها، کورپوس/برخوردها و CLI آفلاین `akl` |
 | [Phase 1 plan](superpowers/plans/2026-12-30-phase-1-windows-core-and-safety.md) | `completed` | مرجع اجرای فاز ۱ *(هسته پیاده‌سازی‌شده؛ QA زنده‌ی ۸ اپ در انتظار)* | ۸ تسک TDD برای مکمل `MIT` اصطلاحات فنی، `engine`، `SeedTracker`، `platform-win`، `app-tray` و `docs/operations.md` |
+| [Phase 2 plan](superpowers/plans/2026-12-31-phase-2-context-disambiguation-and-enter-guard.md) | `planned` | اجرای فاز ۲ (ابهام‌زدایی کانتکست، مدل‌های عصبی و `Enter Guard`) | ۱۰ تسک TDD برای ممیزی لایسنس، `PrefixTrie`، `CharGRU-LM` سه‌کلاسه، `ContextGRU-LM`، شکستن زیرتوکن‌ها، اصلاح پس‌رو، `layout_back` متقارن، تشخیص میان‌کلمه + `re-eval origin` و `Enter Guard` (`KeyClaims`/`token_seq`) |
 | [operations.md](operations.md) | `current` | نصب، اجرا، عیب‌یابی و QA زنده‌ی ویندوز | اجرای `akl-tray.exe`، مسیر فایل‌های `CC BY-SA 4.0`/`MIT`، میانبرها، UIPI، SmartScreen، quirk اپ‌ها، نکته‌ی بنچمارک و چک‌لیست ۸ اپلیکیشن |
 
 ## اسناد شرطی (هنوز نیاز یا ساخته نشده)
